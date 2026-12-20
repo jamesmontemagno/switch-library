@@ -6,6 +6,7 @@ import { useSEO } from '../hooks/useSEO';
 import type { GameEntry } from '../types';
 import { loadSharedGames, getSharedUserProfile } from '../services/database';
 import { normalizeGameTitle } from '../utils/gameComparison';
+import { coverImageUrl } from '../utils/coverImageUrl';
 import { SocialAvatar } from '../components/ShareLibraryModal';
 import { GameShelf } from './SharedLibrary';
 import './Compare.css';
@@ -118,9 +119,10 @@ function Comparison({ first, second }: { first: string; second: string }) {
               <span>{games.length} {games.length === 1 ? 'game' : 'games'}</span>
             </div>
             <div className="compare-stack" aria-hidden="true">
-              {games.filter(game => game.coverUrl).slice(0, 3).map(game => (
-                <img key={game.id} src={game.coverUrl} alt="" onError={event => { event.currentTarget.hidden = true; }} />
-              ))}
+              {games.filter(game => game.coverUrl).slice(0, 3).map(game => {
+                const cover = coverImageUrl(game.coverUrl);
+                return cover && <img key={game.id} src={cover} alt="" onError={event => { event.currentTarget.hidden = true; }} />;
+              })}
             </div>
           </Link>
         ))}

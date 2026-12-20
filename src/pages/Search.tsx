@@ -18,6 +18,7 @@ import {
 import { deleteGame, getTrendingGames, loadGamesWithStatus, saveGame } from '../services/database';
 import { isSupabaseConfigured } from '../services/supabase';
 import { logger } from '../services/logger';
+import { coverImageUrl } from '../utils/coverImageUrl';
 import { ModalOverlay } from '../components/ModalOverlay';
 import { ManualAddGameModal } from '../components/ManualAddGameModal';
 import { FirstGameCelebrationModal } from '../components/FirstGameCelebrationModal';
@@ -53,7 +54,8 @@ function platformName(id: number): Platform {
   return id === PLATFORM_IDS.NINTENDO_SWITCH_2 ? 'Nintendo Switch 2' : 'Nintendo Switch';
 }
 
-function Cover({ url }: { url?: string }) {
+function Cover({ url: source }: { url?: string }) {
+  const url = coverImageUrl(source);
   const [failedUrl, setFailedUrl] = useState<string>();
   return (
     <div className="catalog-cover" aria-hidden="true">

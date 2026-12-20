@@ -10,6 +10,7 @@ import { useAuth } from '../hooks/useAuth';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { useSEO } from '../hooks/useSEO';
 import { isSupabaseConfigured } from '../services/supabase';
+import { coverImageUrl } from '../utils/coverImageUrl';
 import { getUpcomingGames, getRegionName, type BulkGameResult } from '../services/thegamesdb';
 import './Home.css';
 
@@ -122,7 +123,9 @@ function UpcomingReleases() {
   useEffect(() => {
     let active = true;
     getUpcomingGames(60, undefined, 1, 6)
-      .then(result => { if (active) setGames(result.games); })
+      .then(result => {
+        if (active) setGames(result.games.map(game => ({ ...game, coverUrl: coverImageUrl(game.coverUrl) })));
+      })
       .catch(() => { if (active) setGames('error'); });
     return () => { active = false; };
   }, [attempt]);

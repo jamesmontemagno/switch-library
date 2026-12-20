@@ -20,6 +20,7 @@ import { deleteGame, getShareProfile, loadGamesWithStatus, saveGame } from '../s
 import { loadCachedLibraryData } from '../services/offlineCache';
 import { logger } from '../services/logger';
 import type { GameEntry, GameStatus } from '../types';
+import { coverImageUrl } from '../utils/coverImageUrl';
 import './Library.css';
 
 type Preferences = NonNullable<UserPreferences['library']>;
@@ -363,13 +364,14 @@ interface GameCardProps {
 
 function GameCard({ game, view, lookup, onManage }: GameCardProps) {
   const [broken, setBroken] = useState<string>();
+  const cover = coverImageUrl(game.coverUrl);
   const second = game.platform === 'Nintendo Switch 2';
   return (
     <article className="shelf-game">
       <Link to={`/game/${game.id}`} state={{ fromLibrary: true, lookup }} className="shelf-link">
         <div className="collection-cover">
-          {game.coverUrl && broken !== game.coverUrl ? (
-            <img src={game.coverUrl} alt="" loading="lazy" onError={() => setBroken(game.coverUrl)} />
+          {cover && broken !== cover ? (
+            <img src={cover} alt="" loading="lazy" onError={() => setBroken(cover)} />
           ) : <FontAwesomeIcon icon={faGamepad} />}
         </div>
         <div className="collection-info">

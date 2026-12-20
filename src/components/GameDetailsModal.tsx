@@ -11,6 +11,7 @@ import {
   mapIdsToNames, PLATFORM_IDS, type TheGamesDBGame,
 } from '../services/thegamesdb';
 import type { GameEntry } from '../types';
+import { coverImageUrl } from '../utils/coverImageUrl';
 import { Button } from './Button';
 import { ModalOverlay } from './ModalOverlay';
 import './AddGameModal.css';
@@ -74,7 +75,7 @@ interface GameCoverProps {
 
 export function GameCover({ src, fallback, lazy }: GameCoverProps) {
   const [failed, setFailed] = useState<string[]>([]);
-  const url = [src, fallback].find(value => value && !failed.includes(value));
+  const url = [src, fallback].map(coverImageUrl).find(value => value && !failed.includes(value));
   return (
     <div className="game-case" aria-hidden="true">
       <FontAwesomeIcon icon={faGamepad} aria-hidden="true" />
