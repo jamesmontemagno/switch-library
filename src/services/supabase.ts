@@ -1,4 +1,5 @@
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { createClient, type AuthChangeEvent, type Session, type SupabaseClient } from '@supabase/supabase-js';
+import { logger } from './logger';
 
 const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || '';
 // Support both modern publishable keys and legacy anon keys
@@ -24,9 +25,12 @@ export const isSupabaseConfigured = () => {
 
 // Only create client if configured
 let supabaseClient: SupabaseClient | null = null;
+let authStorageKey = '';
 
 if (isSupabaseConfigured()) {
-  supabaseClient = createClient(supabaseUrl, supabaseKey);
+  // Keep the SDK's default project-specific key so existing sessions still work.
+  authStorageKey = `sb-${new URL(supabaseUrl).hostname.split('.')[0]}-auth-token`;
+  supabaseClient = createClient(supabaseUrl, supabaseKey, { auth: { storageKey: authStorageKey } });
 }
 
 // Type for mock query builder that chains
@@ -97,7 +101,7 @@ export const supabase = {
       }
       return supabaseClient.auth.getSession();
     },
-    onAuthStateChange: (callback: Parameters<SupabaseClient['auth']['onAuthStateChange']>[0]) => {
+    onAuthStateChange: (callback: (event: AuthChangeEvent, session: Session | null) => void) => {
       if (!supabaseClient) {
         return { data: { subscription: { unsubscribe: () => {} } } };
       }
@@ -137,7 +141,20 @@ export const supabase = {
       if (!supabaseClient) {
         return { error: null };
       }
-      return supabaseClient.auth.signOut();
+      if (navigator.onLine !== false) {
+        try {
+          const result = await supabaseClient.auth.signOut();
+          if (!result.error) return result;
+          logger.error('Remote sign-out failed', result.error);
+        } catch (error) {
+          logger.error('Remote sign-out failed', error);
+        }
+      }
+
+      // Even scope: 'local' normally calls the server before clearing the session.
+      // Remove only our project's session, then let the SDK notify other tabs.
+      localStorage.removeItem(authStorageKey);
+      return supabaseClient.auth.signOut({ scope: 'local' });
     },
   },
   from: (table: string) => {

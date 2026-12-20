@@ -1,20 +1,25 @@
-import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
-import { useAuth } from '../hooks/useAuth';
-import { usePreferences } from '../hooks/usePreferences';
-import { useSEO } from '../hooks/useSEO';
-import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { faMagnifyingGlass, faWrench, faGamepad, faCalendar, faUsers, faStar, faBox, faCloud, faTriangleExclamation, faXmark, faHourglassHalf, faTableCells, faList, faGripLines, faFire, faArrowTrendUp, faClockRotateLeft } from '@fortawesome/free-solid-svg-icons';
-import type { GameEntry, Platform, Format, GameStatus, TrendingGame, TrendingResponse } from '../types';
-import { 
-  searchGames, 
-  PLATFORM_IDS,
-  isTheGamesDBConfigured,
-  getRegionName,
-  getRecentGames,
+import {
+  faArrowLeft, faArrowRight, faBox, faCalendarDays, faCheck, faCloud, faFire, faGamepad,
+  faGripLines, faHeart, faList, faMagnifyingGlass, faPlus, faSliders, faStar, faTableCells,
+  faTrashCan, faTrophy, faUsers, faXmark,
+} from '@fortawesome/free-solid-svg-icons';
+import { useAuth } from '../hooks/useAuth';
+import { usePreferences, type UserPreferences } from '../hooks/usePreferences';
+import { useSEO } from '../hooks/useSEO';
+import { useToast } from '../contexts/ToastContext';
+import type { Format, GameEntry, GameStatus, Platform, TrendingGame, TrendingResponse } from '../types';
+import {
+  getRecentGames, getRegionName, getUpcomingGames, isTheGamesDBConfigured, PLATFORM_IDS,
+  REGIONS, searchGames, type BulkGameResult,
 } from '../services/thegamesdb';
-import type { BulkGameResult } from '../services/thegamesdb';
-import { saveGame, loadGames, deleteGame as deleteGameFromDb, getTrendingGames } from '../services/database';
+import { deleteGame, getTrendingGames, loadGamesWithStatus, saveGame } from '../services/database';
+import { isSupabaseConfigured } from '../services/supabase';
+import { logger } from '../services/logger';
+import { coverImageUrl } from '../utils/coverImageUrl';
+import { ModalOverlay } from '../components/ModalOverlay';
 import { ManualAddGameModal } from '../components/ManualAddGameModal';
 import { FirstGameCelebrationModal } from '../components/FirstGameCelebrationModal';
 import { ShareLibraryModal } from '../components/ShareLibraryModal';
@@ -23,1351 +28,757 @@ import { SegmentedControl } from '../components/SegmentedControl';
 import './Search.css';
 
 const FIRST_GAME_CELEBRATION_KEY = 'hasSeenFirstGameCelebration';
+const releaseDate = new Intl.DateTimeFormat('en-US', {
+  month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC',
+});
+const releaseDay = new Intl.DateTimeFormat('en-US', {
+  weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC',
+});
 
-type SortOption = 'relevance' | 'release_desc' | 'release_asc' | 'title_asc' | 'title_desc';
-type ViewMode = 'grid' | 'list' | 'compact';
-type SearchMode = 'search' | 'trending' | 'recent';
-
-interface SearchResult {
-  id: number;
-  title: string;
-  releaseDate?: string;
-  platform: string;
-  platformId: number;
-  overview?: string;
-  boxartUrl?: string;
+type SearchPreferences = NonNullable<UserPreferences['search']>;
+type NewGame = Omit<GameEntry, 'id' | 'userId' | 'createdAt' | 'updatedAt'>;
+type PlatformFilter = Platform | 'all';
+interface CatalogGame extends BulkGameResult {
   players?: number;
   rating?: string;
-  region_id?: number;
+  addCount?: number;
 }
 
-// TrendingGameCard component for displaying games in the Trending section
-interface TrendingGameCardProps {
-  game: TrendingGame;
-  userGames: GameEntry[];
-  isAuthenticated: boolean;
-  onQuickAdd: (game: { thegamesdbId: number; title?: string; coverUrl?: string; platformId?: number }) => void;
-  addingGameId: number | null;
-  onViewDetails: (gameId: number) => void;
+function gameDate(date?: string, upcoming = false) {
+  // Release dates are calendar days, not instants in the viewer's time zone.
+  const time = Date.parse(date?.slice(0, 10) ?? '');
+  return Number.isNaN(time) ? 'TBA' : (upcoming ? releaseDay : releaseDate).format(time);
 }
 
-function TrendingGameCard({ game, userGames, isAuthenticated, onQuickAdd, addingGameId, onViewDetails }: TrendingGameCardProps) {
-  const isInLibrary = userGames.some(g => g.thegamesdbId === game.thegamesdbId);
-  const isAdding = addingGameId === game.thegamesdbId;
-  
+function platformName(id: number): Platform {
+  return id === PLATFORM_IDS.NINTENDO_SWITCH_2 ? 'Nintendo Switch 2' : 'Nintendo Switch';
+}
+
+function Cover({ url: source }: { url?: string }) {
+  const url = coverImageUrl(source);
+  const [failedUrl, setFailedUrl] = useState<string>();
   return (
-    <article className="result-card grid trending clickable" onClick={() => onViewDetails(game.thegamesdbId)} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onViewDetails(game.thegamesdbId); } }} aria-label={`View details for ${game.title || `Game #${game.thegamesdbId}`}`}>
-      <div className="result-cover">
-        {game.coverUrl ? (
-          <img src={game.coverUrl} alt={game.title || 'Game cover'} loading="lazy" />
-        ) : (
-          <div className="cover-placeholder">
-            <span><FontAwesomeIcon icon={faGamepad} /></span>
-          </div>
-        )}
-        {isInLibrary && (
-          <div className="added-badge">✓ In Library</div>
-        )}
-        {game.addCount && game.addCount > 1 && (
-          <div className="add-count-badge">
-            <FontAwesomeIcon icon={faUsers} /> {game.addCount}
-          </div>
-        )}
-      </div>
-      <div className="result-info">
-        <h3 className="result-title">{game.title || `Game #${game.thegamesdbId}`}</h3>
-        <div className="result-meta">
-          {game.platformId && (
-            <span className={`platform-badge ${game.platformId === PLATFORM_IDS.NINTENDO_SWITCH_2 ? 'switch2' : 'switch'}`}>
-              {game.platformId === PLATFORM_IDS.NINTENDO_SWITCH_2 ? 'Switch 2' : 'Switch'}
-            </span>
-          )}
-          {game.region_id !== undefined && <span className="region-badge">{getRegionName(game.region_id)}</span>}
-          {game.releaseDate && (
-            <span className="release-date"><FontAwesomeIcon icon={faCalendar} /> {game.releaseDate.split('-')[0]}</span>
-          )}
-        </div>
-        <div className="result-actions">
-          {isAuthenticated ? (
-            isInLibrary ? (
-              <span className="in-library-text">In your library</span>
-            ) : (
-              <button
-                className="btn-add-to-collection"
-                onClick={(e) => { e.stopPropagation(); onQuickAdd(game); }}
-                disabled={isAdding}
-              >
-                {isAdding ? <><FontAwesomeIcon icon={faHourglassHalf} /> Adding...</> : '+ Add to Collection'}
-              </button>
-            )
-          ) : (
-            <span className="login-hint">Sign in to add games</span>
-          )}
-        </div>
-      </div>
-    </article>
+    <div className="catalog-cover" aria-hidden="true">
+      {url && failedUrl !== url ? (
+        <img loading="lazy" decoding="async" src={url} alt="" onError={() => setFailedUrl(url)} />
+      ) : (
+        <FontAwesomeIcon icon={faGamepad} aria-hidden="true" />
+      )}
+    </div>
   );
 }
 
-export function Search() {
-  const { user, isAuthenticated } = useAuth();
-  const { preferences, updatePreferences } = usePreferences();
-  const isOnline = useOnlineStatus();
-  
-  useSEO({
-    title: 'Search Nintendo Switch Games - My Switch Library',
-    description: 'Search and add Nintendo Switch and Switch 2 games to your collection. Browse games from TheGamesDB with cover art, release dates, and detailed information.',
-    url: 'https://myswitchlibrary.com/search',
-  });
-  
-  // Search mode - search is default, trending loads on demand
-  const [mode, setMode] = useState<SearchMode>('search');
-  
-  const [query, setQuery] = useState('');
-  const [rawResults, setRawResults] = useState<SearchResult[]>([]); // Store unfiltered results
-  const [isSearching, setIsSearching] = useState(false);
-  const [hasSearched, setHasSearched] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  
-  // Trending state
-  const [trendingData, setTrendingData] = useState<TrendingResponse | null>(null);
-  const [isTrendingLoading, setIsTrendingLoading] = useState(false);
-  const [hasTrendingLoaded, setHasTrendingLoaded] = useState(false);
-  
-  // Recent releases state
-  const [recentGames, setRecentGames] = useState<BulkGameResult[]>([]);
-  const [isRecentLoading, setIsRecentLoading] = useState(false);
-  const [hasRecentLoaded, setHasRecentLoaded] = useState(false);
-  const [recentPage, setRecentPage] = useState(1);
-  const [recentTotalPages, setRecentTotalPages] = useState(1);
-  
-  // User's existing games (for demo mode support)
-  const [userGames, setUserGames] = useState<GameEntry[]>([]);
-  
-  // Filters - initialized from saved preferences
-  const [platform, setPlatform] = useState<'all' | Platform>(preferences.search?.platform || 'all');
-  const [region, setRegion] = useState<'all' | number>(preferences.search?.region || 'all');
-  const [sortBy, setSortBy] = useState<SortOption>(preferences.search?.sortBy || 'relevance');
-  
-  // View - initialized from saved preferences
-  const [viewMode, setViewMode] = useState<ViewMode>(preferences.search?.viewMode || 'grid');
-  
-  // Mobile filters toggle
-  const [showFilters, setShowFilters] = useState(false);
-  
-  // Pagination
-  const [currentPage, setCurrentPage] = useState(1);
-  const [hasMoreResults, setHasMoreResults] = useState(false);
-  const [totalPages, setTotalPages] = useState(1);
-  
-  // Adding state
-  const [addingGameId, setAddingGameId] = useState<number | null>(null);
-  
-  // Removing state
-  const [removingGameId, setRemovingGameId] = useState<number | null>(null);
-  const [gameToDelete, setGameToDelete] = useState<{ gameEntry: GameEntry; searchResult: SearchResult } | null>(null);
-  
-  // Quick add modal
-  const [quickAddGame, setQuickAddGame] = useState<SearchResult | null>(null);
-  const [quickAddFormat, setQuickAddFormat] = useState<Format>('Physical');
-  const [quickAddPlatform, setQuickAddPlatform] = useState<Platform>('Nintendo Switch');
-  const [quickAddStatus, setQuickAddStatus] = useState<GameStatus>('Owned');
-  const [quickAddCompleted, setQuickAddCompleted] = useState(false);
-  
-  // Manual add modal
-  const [showManualAddModal, setShowManualAddModal] = useState(false);
-  
-  // First game celebration modal
-  const [showCelebrationModal, setShowCelebrationModal] = useState(false);
-  const [firstGameTitle, setFirstGameTitle] = useState('');
-  const [hasSeenCelebration, setHasSeenCelebration] = useState(() => {
+type Dialog =
+  | { type: 'details'; id: number }
+  | { type: 'add'; game: CatalogGame }
+  | { type: 'remove'; entry: GameEntry }
+  | { type: 'manual' }
+  | { type: 'celebrate'; title: string }
+  | { type: 'share' };
+
+interface CatalogContextValue {
+  entries: Map<number, GameEntry>;
+  canEdit: boolean;
+  upcoming: boolean;
+  open: (dialog: Dialog) => void;
+}
+
+const CatalogContext = createContext<CatalogContextValue | null>(null);
+
+function ManualAddButton() {
+  const { canEdit, open } = useContext(CatalogContext)!;
+  return (
+    <button className="catalog-button" disabled={!canEdit} aria-haspopup="dialog" onClick={() => open({ type: 'manual' })}>
+      <FontAwesomeIcon icon={faPlus} aria-hidden="true" /> Add manually
+    </button>
+  );
+}
+
+interface EntryActionProps {
+  action: Extract<Dialog, { type: 'add' | 'remove' }>;
+  upcoming: boolean;
+  initialFormat: Format;
+  onClose: () => void;
+  onAdd: (entry: NewGame) => Promise<void>;
+  onRemove: (entry: GameEntry) => Promise<void>;
+}
+
+function EntryAction({ action, upcoming, initialFormat, onAdd, onRemove, onClose }: EntryActionProps) {
+  const game = action.type === 'add' ? action.game : null;
+  const [status, setStatus] = useState<GameStatus>(upcoming ? 'Wishlist' : 'Owned');
+  const [platform, setPlatform] = useState<Platform>(() => game ? platformName(game.platformId) : 'Nintendo Switch');
+  const [format, setFormat] = useState(initialFormat);
+  const [completed, setCompleted] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const close = () => { if (!busy) onClose(); };
+
+  async function submit() {
+    if (busy) return;
+    setFailed(false);
+    setBusy(true);
+    try {
+      if (action.type === 'remove') {
+        await onRemove(action.entry);
+      } else {
+        await onAdd({
+          title: action.game.title, platform, status, format,
+          completed: completed || undefined,
+          thegamesdbId: action.game.id,
+          coverUrl: action.game.coverUrl,
+        });
+      }
+    } catch (error) {
+      logger.error('Could not update library', error);
+      setFailed(true);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <ModalOverlay onClose={close} aria-labelledby="catalog-action-title">
+      <form
+        className={`game-entry-dialog ${game ? 'modal quick-add-modal' : 'delete-confirmation-modal'}`}
+        aria-busy={busy}
+        onSubmit={event => { event.preventDefault(); void submit(); }}
+      >
+        <header className="modal-header">
+          <h2 id="catalog-action-title">{game ? 'Add to collection' : 'Remove from library?'}</h2>
+          <button type="button" onClick={close} className="modal-close" aria-label="Close" disabled={busy}>
+            <FontAwesomeIcon icon={faXmark} aria-hidden="true" />
+          </button>
+        </header>
+        <div className="modal-content">
+          {action.type === 'remove' ? (
+            <>
+              <p>Remove <strong>{action.entry.title}</strong> ({action.entry.status}, {action.entry.format}) from your library?</p>
+              <p className="warning-text">This cannot be undone.</p>
+            </>
+          ) : (
+            <>
+              <div className="catalog-preview">
+                <Cover url={action.game.coverUrl} />
+                <div>
+                  <h3>{action.game.title}</h3>
+                  <span>{gameDate(action.game.releaseDate)}</span>
+                  {action.game.region_id != null && <> · {getRegionName(action.game.region_id)}</>}
+                </div>
+              </div>
+              <div className="form-group">
+                <label htmlFor="quick-add-status">Status</label>
+                <select id="quick-add-status" value={status} disabled={busy} onChange={e => setStatus(e.target.value as GameStatus)}>
+                  <option>Owned</option>
+                  <option>Wishlist</option>
+                  <option>Borrowed</option>
+                  <option>Lent</option>
+                  <option>Sold</option>
+                </select>
+              </div>
+              <fieldset className="form-group entry-choice" disabled={busy}>
+                <legend>Platform</legend>
+                <div>
+                  {(['Nintendo Switch', 'Nintendo Switch 2'] as const).map((value, index) => (
+                    <label key={value} htmlFor={`catalog-platform-${index}`}>
+                      <input id={`catalog-platform-${index}`} type="radio" name="platform" checked={value === platform} onChange={() => setPlatform(value)} />
+                      {value === 'Nintendo Switch' ? 'Switch' : 'Switch 2'}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <fieldset className="form-group entry-choice" disabled={busy}>
+                <legend>{status === 'Wishlist' ? 'Planned format' : 'Format'}</legend>
+                <div>
+                  {(['Physical', 'Digital'] as const).map(value => (
+                    <label key={value} htmlFor={`catalog-${value}`}>
+                      <input id={`catalog-${value}`} type="radio" name="format" checked={value === format} onChange={() => setFormat(value)} />
+                      <FontAwesomeIcon icon={value === 'Digital' ? faCloud : faBox} aria-hidden="true" /> {value}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              {!upcoming && (
+                <div className="entry-checks">
+                  <label htmlFor="catalog-completed">
+                    <input id="catalog-completed" type="checkbox" disabled={busy} checked={completed} onChange={e => setCompleted(e.target.checked)} />
+                    <FontAwesomeIcon icon={faTrophy} aria-hidden="true" /> Completed
+                  </label>
+                </div>
+              )}
+            </>
+          )}
+          {failed && <p role="alert" className="entry-error">Could not {game ? 'add' : 'remove'} this game. Please try again.</p>}
+        </div>
+        <div className="modal-actions">
+          <button type="button" className="btn-cancel" onClick={close} disabled={busy}>Cancel</button>
+          <button type="submit" className={game ? 'btn-submit' : 'btn-delete'} disabled={busy}>
+            {busy ? 'Saving…' : !game ? 'Remove from library' : status === 'Wishlist' ? 'Add to wishlist' : 'Add to collection'}
+          </button>
+        </div>
+      </form>
+    </ModalOverlay>
+  );
+}
+
+// Search and the calendar use the same library snapshot and collection actions.
+export function GameCatalog({ children, upcoming = false }: { children: ReactNode; upcoming?: boolean }) {
+  const { user } = useAuth();
+  const userId = user?.id;
+  const toast = useToast();
+  const [games, setGames] = useState<GameEntry[]>([]);
+  const [libraryState, setLibraryState] = useState<'loading' | 'fresh' | 'cache' | 'missing'>('loading');
+  const [refresh, setRefresh] = useState(0);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const focusAfterSave = useRef<HTMLButtonElement | null>(null);
+  const [format, setFormat] = useState<Format>('Physical');
+  const [celebrated, setCelebrated] = useState(() => {
     try {
       return localStorage.getItem(FIRST_GAME_CELEBRATION_KEY) === 'true';
     } catch {
       return false;
     }
   });
-  
-  // Share modal (for celebration flow)
-  const [showShareModal, setShowShareModal] = useState(false);
-  
-  // Game details modal
-  const [detailsGameId, setDetailsGameId] = useState<number | null>(null);
-  
-  const searchRequestIdRef = useRef(0);
-  const isRecentLoadingRef = useRef(false);
-  const hasTheGamesDB = isTheGamesDBConfigured();
+  const canEdit = !!userId && libraryState === 'fresh';
+  const entries = useMemo(() => {
+    const map = new Map<number, GameEntry>();
+    for (const game of games) {
+      if (game.thegamesdbId && !map.has(game.thegamesdbId)) map.set(game.thegamesdbId, game);
+    }
+    return map;
+  }, [games]);
 
-  // Save preferences when filters/sort/view change
   useEffect(() => {
-    updatePreferences({
-      search: {
-        platform,
-        region,
-        sortBy,
-        viewMode,
-      },
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [platform, region, sortBy, viewMode]);
+    if (!userId) return;
+    let active = true;
+    loadGamesWithStatus(userId).then(result => {
+      if (!active) return;
+      setGames(result.games);
+      setLibraryState(result.source);
+    }).catch(() => { if (active) setLibraryState('missing'); });
+    return () => { active = false; };
+  }, [userId, refresh]);
 
-  // Load user's games on mount (for demo mode)
+  function open(next: Dialog) {
+    if (next.type === 'add' || next.type === 'remove') {
+      // Successful mutations replace the invoking button. Keep keyboard focus on its game.
+      focusAfterSave.current = document.activeElement?.closest('.catalog-card')?.querySelector('.catalog-detail') ?? null;
+    }
+    setDialog(next);
+  }
+
   useEffect(() => {
-    if (user) {
-      loadGames(user.id).then(games => setUserGames(games));
+    if (dialog) return;
+    if (document.activeElement === document.body) focusAfterSave.current?.focus({ preventScroll: true });
+    focusAfterSave.current = null;
+  }, [dialog]);
+
+  const close = () => setDialog(null);
+  async function add(entry: NewGame) {
+    if (!userId || !canEdit || !navigator.onLine) throw new Error('Library unavailable');
+    const now = new Date().toISOString();
+    const saved = await saveGame({
+      ...entry, id: crypto.randomUUID(), userId, createdAt: now, updatedAt: now,
+    }, games, !!entry.thegamesdbId);
+    if (!saved) throw new Error('Save failed');
+    setGames(previous => [...previous, saved]);
+    if (entry.thegamesdbId) setFormat(entry.format);
+    if (!games.length && !celebrated) {
+      setDialog({ type: 'celebrate', title: saved.title });
+    } else {
+      close();
+      toast.success(entry.status === 'Wishlist' ? 'Added to wishlist' : 'Added to library');
     }
-  }, [user]);
+  }
 
-  // Load trending data when switching to trending mode (on demand)
-  const loadTrendingData = useCallback(async () => {
-    if (hasTrendingLoaded || isTrendingLoading) return;
-    
-    setIsTrendingLoading(true);
-    try {
-      const data = await getTrendingGames(user?.id);
-      setTrendingData(data);
-      setHasTrendingLoaded(true);
-    } catch (err) {
-      console.error('Failed to load trending data:', err);
-    } finally {
-      setIsTrendingLoading(false);
-    }
-  }, [user?.id, hasTrendingLoaded, isTrendingLoading]);
+  async function remove(entry: GameEntry) {
+    if (!canEdit || !navigator.onLine || !await deleteGame(entry.id, entry.userId)) throw new Error('Remove failed');
+    setGames(previous => previous.filter(game => game.id !== entry.id));
+    close();
+    toast.success('Removed from library');
+  }
 
-  // Load trending when mode changes to trending
-  useEffect(() => {
-    if (mode === 'trending' && !hasTrendingLoaded) {
-      loadTrendingData();
-    }
-  }, [mode, hasTrendingLoaded, loadTrendingData]);
-
-  // Load recent releases data when switching to recent mode
-  const loadRecentData = useCallback(async (page: number = 1) => {
-    if (isRecentLoadingRef.current) return;
-    isRecentLoadingRef.current = true;
-
-    setIsRecentLoading(true);
-    try {
-      let platformId: number | undefined = undefined;
-      if (platform === 'Nintendo Switch') {
-        platformId = PLATFORM_IDS.NINTENDO_SWITCH;
-      } else if (platform === 'Nintendo Switch 2') {
-        platformId = PLATFORM_IDS.NINTENDO_SWITCH_2;
-      }
-
-      const result = await getRecentGames(platformId, page, 20);
-      setRecentGames(result.games);
-      setRecentPage(result.page);
-      setRecentTotalPages(result.totalPages);
-      setHasRecentLoaded(true);
-    } catch (err) {
-      console.error('Failed to load recent games:', err);
-    } finally {
-      setIsRecentLoading(false);
-      isRecentLoadingRef.current = false;
-    }
-  }, [platform]);
-
-  // Load recent data when mode changes to recent (reset when platform filter changes)
-  useEffect(() => {
-    if (mode === 'recent') {
-      setHasRecentLoaded(false);
-      loadRecentData(1);
-    }
-  }, [mode, platform, loadRecentData]);
-
-  // Apply filters and sorting reactively whenever rawResults or filter states change
-  const results = useMemo(() => {
-    let filtered = [...rawResults];
-    
-    if (region !== 'all') {
-      filtered = filtered.filter(r => r.region_id === region);
-    }
-    
-    // Apply sorting
-    const parseDate = (d?: string) => (d ? new Date(d).getTime() : 0);
-    filtered.sort((a, b) => {
-      switch (sortBy) {
-        case 'title_asc':
-          return a.title.localeCompare(b.title);
-        case 'title_desc':
-          return b.title.localeCompare(a.title);
-        case 'release_asc':
-          return parseDate(a.releaseDate) - parseDate(b.releaseDate);
-        case 'release_desc':
-          return parseDate(b.releaseDate) - parseDate(a.releaseDate);
-        default: {
-          // For relevance (default), prioritize North American releases
-          // region_id 1 = North America
-          const aIsNA = a.region_id === 1;
-          const bIsNA = b.region_id === 1;
-          if (aIsNA && !bIsNA) return -1;
-          if (!aIsNA && bIsNA) return 1;
-          return 0; // Keep original order for same region
-        }
-      }
-    });
-    
-    return filtered;
-  }, [rawResults, region, sortBy]);
-
-  const handleSearch = useCallback(async (page: number = 1) => {
-    if (!query.trim() || !hasTheGamesDB) return;
-    
-    const requestId = ++searchRequestIdRef.current;
-    setIsSearching(true);
-    setError(null);
-    setHasSearched(true);
-    
-    // Reset to page 1 if this is a new search (not pagination)
-    if (page === 1) {
-      setCurrentPage(1);
-    }
-    
-    try {
-      // Determine platform ID - always restrict to Switch platforms
-      let platformId: number | undefined = undefined;
-      if (platform === 'Nintendo Switch') {
-        platformId = PLATFORM_IDS.NINTENDO_SWITCH;
-      } else if (platform === 'Nintendo Switch 2') {
-        platformId = PLATFORM_IDS.NINTENDO_SWITCH_2;
-      }
-      // 'all' searches all Switch platforms (no filter)
-      
-      const result = await searchGames(query.trim(), {
-        platformId,
-        page,
-        pageSize: 20,
-      });
-      
-      if (requestId !== searchRequestIdRef.current) return;
-      
-      if (result.count === 0) {
-        setRawResults([]);
-        setHasMoreResults(false);
-        setTotalPages(1);
-        return;
-      }
-      
-      // Map results with boxart from search results
-      const resultsWithImages = result.games.map((game) => {
-        // Boxart is now included in the search results
-        const boxartUrl = game.boxart ? (game.boxart.thumb || game.boxart.small || game.boxart.medium || game.boxart.original) : undefined;
-        
-        // Determine platform name from platform ID
-        const platformName = game.platform === PLATFORM_IDS.NINTENDO_SWITCH_2 
-          ? 'Nintendo Switch 2' 
-          : 'Nintendo Switch';
-        
-        return {
-          id: game.id,
-          title: game.game_title,
-          releaseDate: game.release_date,
-          platform: platformName,
-          platformId: game.platform,
-          overview: game.overview,
-          boxartUrl,
-          players: game.players,
-          rating: game.rating,
-          region_id: game.region_id,
-        };
-      });
-      
-      // Store raw results - filtering/sorting is done reactively in useMemo
-      setRawResults(resultsWithImages);
-      
-      // Use server-provided pagination info
-      setHasMoreResults(result.totalPages ? page < result.totalPages : resultsWithImages.length >= 20);
-      setTotalPages(result.totalPages || Math.ceil((result.totalCount || resultsWithImages.length) / 20));
-    } catch (err) {
-      if (requestId === searchRequestIdRef.current) {
-        setError('Search failed. Please try again.');
-        console.error('Search error:', err);
-      }
-    } finally {
-      if (requestId === searchRequestIdRef.current) {
-        setIsSearching(false);
-      }
-    }
-  }, [query, platform, hasTheGamesDB]);
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter') {
-      handleSearch();
-    }
-  };
-
-  // Helper to check if a game is in the user's library
-  const getGameInLibrary = (thegamesdbId: number): GameEntry | undefined => {
-    return userGames.find(g => g.thegamesdbId === thegamesdbId);
-  };
-
-  // Open quick add modal with smart platform detection
-  // Works with both SearchResult and TrendingGame
-  type TrendingGameInput = { thegamesdbId: number; title?: string; coverUrl?: string; platformId?: number };
-  const openQuickAdd = (game: SearchResult | TrendingGameInput) => {
-    // Normalize the game object - handle both SearchResult (id, boxartUrl) and TrendingGame (thegamesdbId, coverUrl)
-    const isSearchResult = 'id' in game && 'boxartUrl' in game;
-    const gameId = isSearchResult ? (game as SearchResult).id : (game as TrendingGameInput).thegamesdbId;
-    const gameTitle = game.title || 'Unknown Game';
-    const gamePlatformId = game.platformId;
-    const gameCoverUrl = isSearchResult ? (game as SearchResult).boxartUrl : (game as TrendingGameInput).coverUrl;
-    
-    // Auto-detect platform based on the game's platform ID from TheGamesDB
-    const detectedPlatform = gamePlatformId === PLATFORM_IDS.NINTENDO_SWITCH_2 
-      ? 'Nintendo Switch 2' 
-      : 'Nintendo Switch';
-    setQuickAddPlatform(detectedPlatform);
-    setQuickAddGame({
-      id: gameId,
-      title: gameTitle,
-      platformId: gamePlatformId || PLATFORM_IDS.NINTENDO_SWITCH,
-      platform: detectedPlatform,
-      boxartUrl: gameCoverUrl,
-    });
-  };
-
-  const handleQuickAdd = async () => {
-    if (!quickAddGame || !user) return;
-    
-    setAddingGameId(quickAddGame.id);
-    
-    try {
-      const newGame: GameEntry = {
-        id: crypto.randomUUID(),
-        userId: user.id,
-        title: quickAddGame.title,
-        platform: quickAddPlatform,
-        format: quickAddFormat,
-        status: quickAddStatus,
-        completed: quickAddCompleted || undefined,
-        thegamesdbId: quickAddGame.id,
-        coverUrl: quickAddGame.boxartUrl,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-      };
-      
-      // Check if this is the first game
-      const isFirstGame = userGames.length === 0 && !hasSeenCelebration;
-      
-      // Update UI immediately for instant feedback
-      setUserGames(prev => [...prev, newGame]);
-      setQuickAddGame(null);
-      setQuickAddStatus('Owned'); // Reset status
-      setQuickAddCompleted(false); // Reset completed state
-      setAddingGameId(null);
-      
-      // Show celebration modal if first game
-      if (isFirstGame) {
-        setFirstGameTitle(quickAddGame.title);
-        setShowCelebrationModal(true);
-      }
-      
-      // Save to database in background (fire and forget) - mark as new game for trending
-      saveGame(newGame, userGames, true).catch(err => {
-        console.error('Failed to save game in background:', err);
-        // Optionally: show a toast notification to user about the failure
-        // and revert the optimistic update
-      });
-    } catch (err) {
-      console.error('Failed to add game:', err);
-      setAddingGameId(null);
-    }
-  };
-
-  const handleRemoveGame = async (searchResult: SearchResult) => {
-    const gameInLibrary = getGameInLibrary(searchResult.id);
-    if (gameInLibrary) {
-      setGameToDelete({ gameEntry: gameInLibrary, searchResult });
-    }
-  };
-
-  const confirmDelete = async () => {
-    if (!gameToDelete) return;
-    
-    setRemovingGameId(gameToDelete.searchResult.id);
-    
-    try {
-      const success = await deleteGameFromDb(gameToDelete.gameEntry.id);
-      if (success) {
-        setUserGames(prev => prev.filter(g => g.id !== gameToDelete.gameEntry.id));
-      }
-    } catch (err) {
-      console.error('Failed to remove game:', err);
-    } finally {
-      setRemovingGameId(null);
-      setGameToDelete(null);
-    }
-  };
-
-  const handleManualAdd = async (game: Omit<GameEntry, 'id' | 'userId' | 'createdAt' | 'updatedAt'>) => {
-    if (!user) return;
-    
-    const newGame: GameEntry = {
-      ...game,
-      id: crypto.randomUUID(),
-      userId: user.id,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-    };
-    
-    // Check if this is the first game
-    const isFirstGame = userGames.length === 0 && !hasSeenCelebration;
-    
-    // Update UI immediately for instant feedback
-    setUserGames(prev => [...prev, newGame]);
-    setShowManualAddModal(false);
-    
-    // Show celebration modal if first game
-    if (isFirstGame) {
-      setFirstGameTitle(game.title);
-      setShowCelebrationModal(true);
-    }
-    
-    // Save to database in background (fire and forget)
-    saveGame(newGame, userGames).catch(err => {
-      console.error('Failed to save game in background:', err);
-      // Optionally: show a toast notification to user about the failure
-      // and revert the optimistic update
-    });
-  };
-
-  const handleCelebrationEnableSharing = () => {
-    setShowCelebrationModal(false);
-    setShowShareModal(true);
+  function finishCelebration(share: boolean) {
+    setCelebrated(true);
     try {
       localStorage.setItem(FIRST_GAME_CELEBRATION_KEY, 'true');
-      setHasSeenCelebration(true);
     } catch (error) {
-      console.error('Failed to save celebration preference:', error);
+      logger.error('Could not store celebration preference', error);
     }
-  };
-
-  const handleCelebrationDismiss = () => {
-    setShowCelebrationModal(false);
-    try {
-      localStorage.setItem(FIRST_GAME_CELEBRATION_KEY, 'true');
-      setHasSeenCelebration(true);
-    } catch (error) {
-      console.error('Failed to save celebration preference:', error);
-    }
-  };
-
-  const handleSharingEnabled = async () => {
-    // Refresh happens automatically in the modal
-  };
-
-  const formatDate = (dateStr?: string) => {
-    if (!dateStr) return 'Unknown';
-    const date = new Date(dateStr);
-    return date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
-  };
-
-  if (!hasTheGamesDB) {
-    return (
-      <div className="search-page">
-        <div className="search-not-configured">
-          <div className="config-icon"><FontAwesomeIcon icon={faWrench} /></div>
-          <h2>Search Not Available</h2>
-          <p>TheGamesDB API key is not configured. Please add your API key to enable game search.</p>
-        </div>
-      </div>
-    );
+    setDialog(share ? { type: 'share' } : null);
   }
 
   return (
-    <div className="search-page">
-      {/* Offline Warning */}
-      {!isOnline && (
-        <div className="offline-banner" style={{
-          background: 'var(--warning)',
-          color: 'white',
-          padding: '1rem',
-          textAlign: 'center',
-          marginBottom: '1rem',
-          borderRadius: '8px',
-          fontWeight: '500'
-        }}>
-          <FontAwesomeIcon icon={faTriangleExclamation} /> You are offline. Search is not available. Please check your internet connection.
-        </div>
-      )}
-      
-      <header className="search-header">
-        <div>
-          <h1><FontAwesomeIcon icon={faMagnifyingGlass} /> Game Search</h1>
-          <p>Search TheGamesDB to find and add games to your collection</p>
-        </div>
-      </header>
-
-      {/* Mode Toggle - Search / Trending / Recent Releases */}
-      <div className="mode-toggle-container">
-        <SegmentedControl
-          options={[
-            { value: 'search', label: 'Search', icon: <FontAwesomeIcon icon={faMagnifyingGlass} /> },
-            { value: 'trending', label: 'Trending', icon: <FontAwesomeIcon icon={faFire} /> },
-            { value: 'recent', label: 'Recent', icon: <FontAwesomeIcon icon={faClockRotateLeft} /> },
-          ]}
-          value={mode}
-          onChange={(value) => {
-            if (!isOnline) {
-              alert('You are offline. Search and trending features are not available in offline mode.');
-              return;
-            }
-            setMode(value as SearchMode);
-          }}
-          ariaLabel="Search mode"
-          variant="default"
-        />
+    <CatalogContext value={{ entries, canEdit, upcoming, open }}>
+      <div className="game-catalog">
+        <header className="catalog-header">
+          <div>
+            <p className="eyebrow">{upcoming ? 'Release calendar' : 'Switch & Switch 2'}</p>
+            <h1>{upcoming ? 'Upcoming releases' : 'Find games'}</h1>
+          </div>
+          {upcoming ? (
+            <Link className="catalog-button" to="/search?mode=recent">
+              Recent releases <FontAwesomeIcon icon={faArrowRight} aria-hidden="true" />
+            </Link>
+          ) : <ManualAddButton />}
+        </header>
+        {libraryState === 'loading' && <span role="status" className="sr-only">Checking your library…</span>}
+        {(libraryState === 'cache' || libraryState === 'missing') && (
+          <div className="catalog-warning" role="alert">
+            {libraryState === 'cache' ? 'Showing your saved library. Changes are paused.' : 'Unable to check your library. Changes are paused.'}
+            <button className="catalog-button" onClick={() => { setLibraryState('loading'); setRefresh(count => count + 1); }}>Retry</button>
+          </div>
+        )}
+        {children}
+        {(dialog?.type === 'add' || dialog?.type === 'remove') && (
+          <EntryAction action={dialog} upcoming={upcoming} initialFormat={format} onAdd={add} onRemove={remove} onClose={close} />
+        )}
+        {dialog?.type === 'manual' && <ManualAddGameModal onClose={close} onAdd={add} />}
+        {dialog?.type === 'celebrate' && (
+          <FirstGameCelebrationModal
+            gameTitle={dialog.title}
+            onEnableSharing={() => finishCelebration(true)}
+            onDismiss={() => finishCelebration(false)}
+          />
+        )}
+        {dialog?.type === 'share' && userId && <ShareLibraryModal userId={userId} onClose={close} />}
+        {dialog?.type === 'details' && <GameDetailsModal gameId={dialog.id} onClose={close} />}
       </div>
+    </CatalogContext>
+  );
+}
 
-      {/* Search Mode Content */}
-      {mode === 'search' && (
-        <>
-          {/* Search Bar */}
-          <div className="search-bar-container">
-            <div className="search-input-wrapper">
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={handleKeyDown}
-                placeholder="Search for games..."
-                className="search-input-main"
-                autoFocus
-                disabled={!isOnline}
-              />
-              <button
-                onClick={() => handleSearch(1)}
-                disabled={!query.trim() || isSearching || !isOnline}
-                className="search-btn-main"
-                title={!isOnline ? 'Search not available offline' : undefined}
-              >
-                {isSearching ? <FontAwesomeIcon icon={faHourglassHalf} /> : <FontAwesomeIcon icon={faMagnifyingGlass} />}
+interface GameShelfProps {
+  games: CatalogGame[];
+  view?: SearchPreferences['viewMode'];
+}
+
+export function GameShelf({ games, view = 'grid' }: GameShelfProps) {
+  const { entries, canEdit, upcoming, open } = useContext(CatalogContext)!;
+  const compact = view === 'compact';
+  const addLabel = upcoming ? 'Add to wishlist' : 'Add to collection';
+  return (
+    <div className={`catalog-shelf catalog-shelf--${view}`}>
+      {games.map(game => {
+        const entry = entries.get(game.id);
+        const title = game.title || `Game #${game.id}`;
+        const consoleName = entry?.platform ?? (game.platformId ? platformName(game.platformId) : undefined);
+        const switch2 = consoleName === 'Nintendo Switch 2';
+        const label = [title, consoleName, game.region_id != null && getRegionName(game.region_id)].filter(Boolean).join(', ');
+        return (
+          <article key={`${game.id}-${game.region_id}`} className="catalog-card">
+            <div className="catalog-art">
+              <Cover url={game.coverUrl} />
+              {entry && !compact && (
+                <span className="catalog-status" data-status={entry.status}>
+                  <FontAwesomeIcon icon={entry.status === 'Wishlist' ? faHeart : faCheck} aria-hidden="true" />
+                  {entry.status}
+                </span>
+              )}
+            </div>
+            <div className="catalog-description">
+              {upcoming && <div className="catalog-date">{gameDate(game.releaseDate, true)}</div>}
+              <h3>
+                <button className="catalog-detail" onClick={() => open({ type: 'details', id: game.id })}
+                  title={title} aria-label={`View details for ${label}`} aria-haspopup="dialog">
+                  <span>{title}</span>
+                </button>
+              </h3>
+              <div className="catalog-meta">
+                {consoleName && <span className="catalog-platform" data-switch2={switch2}>{switch2 ? 'Switch 2' : 'Switch'}</span>}
+                {game.region_id != null && <span>{getRegionName(game.region_id)}</span>}
+                {compact && entry && <span className="catalog-status" data-status={entry.status}>{entry.status} · {entry.format}</span>}
+              </div>
+              {!upcoming && !compact && (
+                <div className="catalog-meta">
+                  <span>{gameDate(game.releaseDate)}</span>
+                  {!!game.players && <span><FontAwesomeIcon icon={faUsers} aria-hidden="true" /> {game.players}<span className="sr-only"> players</span></span>}
+                  {game.rating && <span><FontAwesomeIcon icon={faStar} aria-hidden="true" /> {game.rating}</span>}
+                </div>
+              )}
+              {game.addCount != null && game.addCount > 1 && (
+                <span className="catalog-count">{game.addCount} additions</span>
+              )}
+              {view === 'list' && game.overview && <p className="catalog-overview">{game.overview}</p>}
+            </div>
+            {entry ? (
+              <div className="catalog-owned">
+                {!compact && (
+                  <Link className="catalog-entry" to={upcoming ? '/library' : `/game/${entry.id}`}
+                    aria-label={`View ${title} in library, ${entry.status}, ${entry.format}`} title="View in library">
+                    <FontAwesomeIcon icon={entry.format === 'Digital' ? faCloud : faBox} aria-hidden="true" />
+                    {entry.format}
+                    {upcoming && <FontAwesomeIcon icon={faArrowRight} aria-hidden="true" />}
+                  </Link>
+                )}
+                {!upcoming && (
+                  <button className="catalog-remove" disabled={!canEdit} aria-label={`Remove ${label} from library`}
+                    title="Remove from library" aria-haspopup="dialog" onClick={() => open({ type: 'remove', entry })}>
+                    <FontAwesomeIcon icon={faTrashCan} aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            ) : (
+              <button className="catalog-button catalog-add" disabled={!canEdit} aria-label={`${addLabel}: ${label}`}
+                title={addLabel} aria-haspopup="dialog" onClick={() => open({ type: 'add', game: { ...game, title } })}>
+                <FontAwesomeIcon icon={upcoming ? faHeart : faPlus} aria-hidden="true" />
+                {!compact && <span>{addLabel}</span>}
               </button>
-            </div>
-          </div>
-
-      {/* Filters - Mobile Toggle Button */}
-      <div className="filters-mobile-header">
-        <button 
-          className="btn-toggle-filters"
-          onClick={() => setShowFilters(!showFilters)}
-          aria-expanded={showFilters}
-          aria-label="Toggle filters"
-        >
-          <span><FontAwesomeIcon icon={faWrench} /> Filters & Sort</span>
-          <span className="toggle-icon">{showFilters ? '▲' : '▼'}</span>
-        </button>
-        <div className="view-toggle-mobile">
-          <SegmentedControl
-            options={[
-              { value: 'grid', label: 'Grid View', icon: <FontAwesomeIcon icon={faTableCells} /> },
-              { value: 'compact', label: 'Compact View', icon: <FontAwesomeIcon icon={faGripLines} /> },
-            ]}
-            value={viewMode}
-            onChange={setViewMode}
-            ariaLabel="View mode"
-            variant="buttons"
-            size="sm"
-            iconOnly
-          />
-        </div>
-      </div>
-
-      {/* Filters */}
-      <div className={`search-filters-bar ${showFilters ? 'filters-expanded' : 'filters-collapsed'}`}>
-        <div className="filter-item">
-          <label>Platform</label>
-          <select value={platform} onChange={(e) => setPlatform(e.target.value as 'all' | Platform)}>
-            <option value="all">All Switch</option>
-            <option value="Nintendo Switch">Nintendo Switch</option>
-            <option value="Nintendo Switch 2">Nintendo Switch 2</option>
-          </select>
-        </div>
-        
-        <div className="filter-item">
-          <label>Region</label>
-          <select value={region} onChange={(e) => setRegion(e.target.value === 'all' ? 'all' : parseInt(e.target.value))}>
-            <option value="all">All Regions</option>
-            <option value="1">North America</option>
-            <option value="3">Japan</option>
-            <option value="4">Australia</option>
-            <option value="5">Asia</option>
-            <option value="6">Europe</option>
-            <option value="7">South America</option>
-            <option value="8">Africa</option>
-            <option value="9">Middle East</option>
-          </select>
-        </div>
-        
-        <div className="filter-item">
-          <label>Sort By</label>
-          <select value={sortBy} onChange={(e) => setSortBy(e.target.value as SortOption)}>
-            <option value="relevance">Relevance</option>
-            <option value="release_desc">Release Date (Newest)</option>
-            <option value="release_asc">Release Date (Oldest)</option>
-            <option value="title_asc">Title (A-Z)</option>
-            <option value="title_desc">Title (Z-A)</option>
-          </select>
-        </div>
-        
-        <div className="view-toggle-desktop">
-          <SegmentedControl
-            options={[
-              { value: 'grid', label: 'Grid View', icon: <FontAwesomeIcon icon={faTableCells} /> },
-              { value: 'list', label: 'List View', icon: <FontAwesomeIcon icon={faList} /> },
-              { value: 'compact', label: 'Compact View', icon: <FontAwesomeIcon icon={faGripLines} /> },
-            ]}
-            value={viewMode}
-            onChange={setViewMode}
-            ariaLabel="View mode"
-            variant="buttons"
-            size="sm"
-            iconOnly
-          />
-        </div>
-      </div>
-
-      {/* Results */}
-      <div className="search-results-container">
-        {isSearching && (
-          <div className="search-loading">
-            <div className="loading-spinner" />
-            <p>Searching games...</p>
-          </div>
-        )}
-
-        {error && (
-          <div className="search-error">
-            <p><FontAwesomeIcon icon={faTriangleExclamation} /> {error}</p>
-          </div>
-        )}
-
-        {!isSearching && hasSearched && results.length === 0 && (
-          <div className="search-no-results">
-            <div className="no-results-icon"><FontAwesomeIcon icon={faGamepad} /></div>
-            <h3>No games found</h3>
-            <p>Try adjusting your search query or filters</p>
-          </div>
-        )}
-
-        {!isSearching && results.length > 0 && (
-          <>
-            <div className="results-count">
-              Found {results.length} game{results.length !== 1 ? 's' : ''}
-            </div>
-            
-            {/* Pagination Controls - Top */}
-            {(currentPage > 1 || hasMoreResults) && (
-              <div className="pagination-controls">
-                <button
-                  onClick={() => {
-                    setCurrentPage(prev => prev - 1);
-                    handleSearch(currentPage - 1);
-                  }}
-                  disabled={currentPage === 1 || isSearching}
-                  className="btn-pagination"
-                >
-                  ← Previous
-                </button>
-                <span className="page-indicator">
-                  Page {currentPage} of {totalPages}
-                </span>
-                <button
-                  onClick={() => {
-                    setCurrentPage(prev => prev + 1);
-                    handleSearch(currentPage + 1);
-                  }}
-                  disabled={!hasMoreResults || isSearching}
-                  className="btn-pagination"
-                >
-                  Next →
-                </button>
-              </div>
             )}
-            
-            <div className={`results-${viewMode}`}>
-              {results.map((game) => {
-                const gameInLibrary = getGameInLibrary(game.id);
-                const isRemoving = removingGameId === game.id;
-                
-                // Compact view - minimal info in a row
-                if (viewMode === 'compact') {
-                  return (
-                    <article key={game.id} className={`result-card ${viewMode} clickable`} onClick={() => setDetailsGameId(game.id)} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setDetailsGameId(game.id); } }} aria-label={`View details for ${game.title}`}>
-                      <div className="result-cover-compact">
-                        {game.boxartUrl ? (
-                          <img src={game.boxartUrl} alt={game.title} loading="lazy" />
-                        ) : (
-                          <div className="cover-placeholder-small">
-                            <FontAwesomeIcon icon={faGamepad} />
-                          </div>
-                        )}
-                        {gameInLibrary && (
-                          <div className="added-badge-small">✓</div>
-                        )}
-                      </div>
-                      <div className="result-info-compact">
-                        <h3 className="result-title-compact">{game.title}</h3>
-                        <div className="result-meta-compact">
-                          <span className={`platform-badge small ${game.platformId === 5021 ? 'switch2' : 'switch'}`}>
-                            {game.platformId === 5021 ? 'S2' : 'S1'}
-                          </span>
-                          {game.region_id !== undefined && <span className="region-badge small">{getRegionName(game.region_id)}</span>}
-                        </div>
-                      </div>
-                      <div className="result-actions-compact">
-                        {isAuthenticated ? (
-                          gameInLibrary ? (
-                            <button
-                              className="btn-icon-only btn-remove"
-                              onClick={(e) => { e.stopPropagation(); handleRemoveGame(game); }}
-                              disabled={isRemoving}
-                              title="Remove from Library"
-                              aria-label={`Remove ${game.title} from library`}
-                            >
-                              {isRemoving ? <FontAwesomeIcon icon={faHourglassHalf} /> : <FontAwesomeIcon icon={faXmark} />}
-                            </button>
-                          ) : (
-                            <button
-                              className="btn-icon-only btn-add"
-                              onClick={(e) => { e.stopPropagation(); openQuickAdd(game); }}
-                              disabled={addingGameId === game.id}
-                              title="Add to Collection"
-                              aria-label={`Add ${game.title} to collection`}
-                            >
-                              {addingGameId === game.id ? <FontAwesomeIcon icon={faHourglassHalf} /> : '+'}
-                            </button>
-                          )
-                        ) : (
-                          <span className="login-hint-small" title="Sign in to add games">🔒</span>
-                        )}
-                      </div>
-                    </article>
-                  );
-                }
-                
-                // Grid and List views (original rendering)
-                return (
-                  <article key={game.id} className={`result-card ${viewMode} clickable`} onClick={() => setDetailsGameId(game.id)} role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setDetailsGameId(game.id); } }} aria-label={`View details for ${game.title}`}>
-                    <div className="result-cover">
-                      {game.boxartUrl ? (
-                        <img src={game.boxartUrl} alt={game.title} loading="lazy" />
-                      ) : (
-                        <div className="cover-placeholder">
-                          <span><FontAwesomeIcon icon={faGamepad} /></span>
-                        </div>
-                      )}
-                      {gameInLibrary && (
-                        <div className="added-badge">✓ In Library</div>
-                      )}
-                    </div>
-                    <div className="result-info">
-                      <h3 className="result-title">{game.title}</h3>
-                      <div className="result-meta">
-                        <span className={`platform-badge ${game.platformId === 5021 ? 'switch2' : 'switch'}`}>
-                          {game.platformId === 5021 ? 'Switch 2' : 'Switch'}
-                        </span>
-                        {game.region_id !== undefined && <span className="region-badge">{getRegionName(game.region_id)}</span>}
-                        <span className="release-date"><FontAwesomeIcon icon={faCalendar} /> {formatDate(game.releaseDate)}</span>
-                        {game.players && <span className="players"><FontAwesomeIcon icon={faUsers} /> {game.players} player{game.players > 1 ? 's' : ''}</span>}
-                        {game.rating && <span className="rating"><FontAwesomeIcon icon={faStar} /> {game.rating}</span>}
-                      </div>
-                      {viewMode === 'list' && game.overview && (
-                        <p className="result-overview">
-                          {game.overview.length > 200 
-                            ? `${game.overview.substring(0, 200)}...` 
-                            : game.overview}
-                        </p>
-                      )}
-                      <div className="result-actions">
-                        {isAuthenticated ? (
-                          gameInLibrary ? (
-                            <button
-                              className="btn-remove-from-collection"
-                              onClick={(e) => { e.stopPropagation(); handleRemoveGame(game); }}
-                              disabled={isRemoving}
-                            >
-                              {isRemoving ? <><FontAwesomeIcon icon={faHourglassHalf} /> Removing...</> : '− Remove from Library'}
-                            </button>
-                          ) : (
-                            <button
-                              className="btn-add-to-collection"
-                              onClick={(e) => { e.stopPropagation(); openQuickAdd(game); }}
-                              disabled={addingGameId === game.id}
-                            >
-                              {addingGameId === game.id ? <><FontAwesomeIcon icon={faHourglassHalf} /> Adding...</> : '+ Add to Collection'}
-                            </button>
-                          )
-                        ) : (
-                          <span className="login-hint">Sign in to add games</span>
-                        )}
-                      </div>
-                    </div>
-                  </article>
-                );
-              })}
-            </div>
-            
-            {/* Pagination Controls - Bottom */}
-            {(currentPage > 1 || hasMoreResults) && (
-              <div className="pagination-controls pagination-bottom">
-                <button
-                  onClick={() => {
-                    setCurrentPage(prev => prev - 1);
-                    handleSearch(currentPage - 1);
-                  }}
-                  disabled={currentPage === 1 || isSearching}
-                  className="btn-pagination"
-                >
-                  ← Previous
-                </button>
-                <span className="page-indicator">
-                  Page {currentPage} of {totalPages}
-                </span>
-                <button
-                  onClick={() => {
-                    setCurrentPage(prev => prev + 1);
-                    handleSearch(currentPage + 1);
-                  }}
-                  disabled={!hasMoreResults || isSearching}
-                  className="btn-pagination"
-                >
-                  Next →
-                </button>
-              </div>
-            )}
-          </>
-        )}
+          </article>
+        );
+      })}
+    </div>
+  );
+}
 
-        {!hasSearched && !isSearching && (
-          <div className="search-prompt">
-            <div className="prompt-icon"><FontAwesomeIcon icon={faGamepad} /></div>
-            <h3>Find Your Next Game</h3>
-            <p>Search for Nintendo Switch games to add to your collection</p>
-            <div className="search-tips">
-              <h4>Search Tips:</h4>
-              <ul>
-                <li>Search by game title</li>
-                <li>Use filters to narrow results</li>
-                <li>Click "Add to Collection" to save games</li>
-              </ul>
-            </div>
-          </div>
-        )}
+export function CatalogPlatform({ value, onChange }: { value: PlatformFilter; onChange: (platform: PlatformFilter) => void }) {
+  return (
+    <label className="catalog-field" htmlFor="catalog-platform">
+      Platform
+      <select id="catalog-platform" value={value} onChange={e => onChange(e.target.value as PlatformFilter)}>
+        <option value="all">All Switch</option>
+        <option value="Nintendo Switch">Switch</option>
+        <option value="Nintendo Switch 2">Switch 2</option>
+      </select>
+    </label>
+  );
+}
+
+function CatalogLoading({ text }: { text: string }) {
+  return (
+    <div className="catalog-loading" role="status">
+      <span>{text}</span>
+      <div className="catalog-shelf catalog-shelf--grid" aria-hidden="true">
+        {Array.from({ length: 6 }, (_, index) => <div key={index} className="catalog-cover" />)}
       </div>
+    </div>
+  );
+}
 
-      {/* Add Manually Button - Bottom of Search Results */}
-      {isAuthenticated && (
-        <div style={{ 
-          textAlign: 'center', 
-          marginTop: '2rem',
-          paddingTop: '2rem',
-          borderTop: '1px solid var(--border-color)'
-        }}>
-          <p style={{ 
-            marginBottom: '1rem', 
-            color: 'var(--text-secondary)', 
-            fontSize: '0.9375rem' 
-          }}>
-            Can't find what you're looking for?
-          </p>
-          <button onClick={() => setShowManualAddModal(true)} className="btn-add-manual">
-            + Add Manually
-          </button>
-        </div>
-      )}
+function CatalogNotice({ title, children, error = false }: { title: string; children: ReactNode; error?: boolean }) {
+  return (
+    <div className="catalog-notice" role={error ? 'alert' : 'status'}>
+      <FontAwesomeIcon icon={faGamepad} aria-hidden="true" />
+      <h2>{title}</h2>
+      {children}
+    </div>
+  );
+}
+
+interface PageRequest {
+  platform: PlatformFilter;
+  query?: string;
+  daysAhead?: number;
+}
+
+interface GamePage {
+  games: CatalogGame[];
+  totalCount: number;
+  totalPages: number;
+}
+
+async function fetchPage({ platform, query, daysAhead }: PageRequest, page: number): Promise<GamePage> {
+  const platformId = platform === 'all' ? undefined : platform === 'Nintendo Switch 2'
+    ? PLATFORM_IDS.NINTENDO_SWITCH_2 : PLATFORM_IDS.NINTENDO_SWITCH;
+  if (daysAhead) return getUpcomingGames(daysAhead, platformId, page, 50);
+  if (!query) return getRecentGames(platformId, page, 20);
+
+  const result = await searchGames(query, { platformId, page, pageSize: 20 });
+  // A successful SQL search supplies counts even when there are no matches.
+  if (!result.count && result.totalCount == null) throw new Error('Search unavailable');
+  return {
+    games: result.games.map(game => ({
+      id: game.id,
+      title: game.game_title,
+      platform: platformName(game.platform),
+      platformId: game.platform,
+      region_id: game.region_id,
+      releaseDate: game.release_date,
+      coverUrl: game.boxart?.medium || game.boxart?.small || game.boxart?.thumb || game.boxart?.original,
+      players: game.players,
+      rating: game.rating,
+      overview: game.overview,
+    })),
+    totalCount: result.totalCount ?? result.count,
+    totalPages: result.totalPages ?? Math.ceil((result.totalCount ?? result.count) / 20),
+  };
+}
+
+interface CatalogResultsProps extends PageRequest {
+  children: (games: CatalogGame[]) => ReactNode;
+}
+
+export function CatalogResults({ platform, daysAhead, query, children }: CatalogResultsProps) {
+  const [page, setPage] = useState(1);
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<GamePage | 'error' | null>(null);
+  const region = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchPage({ platform, daysAhead, query }, page).then(data => {
+      if (active) setResult(data);
+    }).catch(error => {
+      logger.error('Could not load catalog', error);
+      if (active) setResult('error');
+    });
+    return () => { active = false; };
+  }, [platform, daysAhead, query, page, attempt]);
+
+  function goToPage(next: number) {
+    setPage(next);
+    setResult(null);
+    if (page === next) setAttempt(value => value + 1);
+    region.current?.focus({ preventScroll: true });
+    region.current?.scrollIntoView({ block: 'start' });
+  }
+
+  const kind = query ? 'search results' : daysAhead ? 'upcoming releases' : 'recent releases';
+  const pagination = result && result !== 'error' && result.totalPages > 1 && (
+    <div className="catalog-pages">
+      <button className="catalog-button" aria-label="Previous page" disabled={page === 1} onClick={() => goToPage(page - 1)}>
+        <FontAwesomeIcon icon={faArrowLeft} aria-hidden="true" />
+      </button>
+      <span>Page {page} of {result.totalPages}</span>
+      <button className="catalog-button" aria-label="Next page" disabled={page >= result.totalPages} onClick={() => goToPage(page + 1)}>
+        <FontAwesomeIcon icon={faArrowRight} aria-hidden="true" />
+      </button>
+    </div>
+  );
+
+  return (
+    <section ref={region} tabIndex={-1} className="catalog-results" aria-label={kind}>
+      {!result ? (
+        <CatalogLoading text={query ? 'Searching games…' : `Loading ${kind}…`} />
+      ) : result === 'error' ? (
+        <CatalogNotice title={`Could not load ${kind}`} error>
+          <p>Check your connection and try again.</p>
+          <button className="catalog-button" onClick={() => goToPage(page)}>Retry</button>
+        </CatalogNotice>
+      ) : !result.games.length ? (
+        <CatalogNotice title={query ? `No matches for “${query}”` : `No ${kind} to show`}>
+          <p>{query ? 'Try a shorter title, change the platform or add the game manually.' : 'Try different filters or check back later.'}</p>
+          {query ? <ManualAddButton /> : <button className="catalog-button" onClick={() => goToPage(1)}>Try again</button>}
+        </CatalogNotice>
+      ) : (
+        <>
+          <div className="catalog-summary">
+            {daysAhead ? (
+              <p className="catalog-summary-small" role="status">
+                <strong>{result.totalCount.toLocaleString()} {result.totalCount === 1 ? 'game' : 'games'}</strong> in the next {daysAhead} days
+              </p>
+            ) : (
+              <h2 aria-live="polite">
+                {query ? `Results for “${query}”` : 'Recent releases'}
+                <span>{result.totalCount.toLocaleString()} {result.totalCount === 1 ? 'game' : 'games'}</span>
+              </h2>
+            )}
+            {pagination}
+          </div>
+          {children(result.games)}
+          {pagination}
         </>
       )}
+    </section>
+  );
+}
 
-      {/* Trending Mode Content */}
-      {mode === 'trending' && (
-        <div className="trending-container">
-          {isTrendingLoading && (
-            <div className="search-loading">
-              <div className="loading-spinner" />
-              <p>Loading trending games...</p>
+function Trending({ view }: { view: SearchPreferences['viewMode'] }) {
+  const { user } = useAuth();
+  const [data, setData] = useState<TrendingResponse | 'error' | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const community = isSupabaseConfigured();
+
+  useEffect(() => {
+    let active = true;
+    getTrendingGames(user?.id).then(result => {
+      if (active) setData(result);
+    }).catch(() => { if (active) setData('error'); });
+    return () => { active = false; };
+  }, [user?.id, attempt]);
+
+  if (!data) return <CatalogLoading text="Loading trending games…" />;
+  if (data === 'error' || (!data.recentlyAdded.length && !data.topGames.length)) {
+    return (
+      <CatalogNotice title={data === 'error' ? 'Could not load trending games' : 'No trending games yet'} error={data === 'error'}>
+        <p>{community ? 'Check back later for community picks.' : 'In demo mode, games you add from search appear here.'}</p>
+        <button className="catalog-button" onClick={() => { setData(null); setAttempt(value => value + 1); }}>Retry</button>
+      </CatalogNotice>
+    );
+  }
+
+  function toGame(game: TrendingGame): CatalogGame {
+    const id = game.platformId ?? (game.platform === 'Nintendo Switch 2' ? PLATFORM_IDS.NINTENDO_SWITCH_2
+      : game.platform === 'Nintendo Switch' ? PLATFORM_IDS.NINTENDO_SWITCH : 0);
+    return {
+      ...game, id: game.thegamesdbId, title: game.title || `Game #${game.thegamesdbId}`,
+      platform: platformName(id), platformId: id,
+    };
+  }
+
+  return (
+    <>
+      <section className="catalog-results">
+        <div className="catalog-summary">
+          <h2>{community ? 'Recently added' : 'Your recent additions'}<span>{community ? 'Community · Last 30 days' : 'Demo library'}</span></h2>
+        </div>
+        {data.recentlyAdded.length ? <GameShelf view={view} games={data.recentlyAdded.map(toGame)} /> : <p>No recent additions yet.</p>}
+      </section>
+      {community && (
+        <section className="catalog-results">
+          <div className="catalog-summary"><h2>Top games<span>Most added by the community</span></h2></div>
+          <GameShelf view={view} games={data.topGames.map(toGame)} />
+        </section>
+      )}
+    </>
+  );
+}
+
+function searchResults(games: CatalogGame[], { region, sortBy }: SearchPreferences) {
+  const filtered = games.filter(game => region === 'all' || game.region_id === region || (region === 1 && game.region_id === 2));
+  const northAmerica = (game: CatalogGame) => Number(game.region_id === 1 || game.region_id === 2);
+  return filtered.sort((a, b) => {
+    switch (sortBy) {
+      case 'title_asc': return a.title.localeCompare(b.title);
+      case 'title_desc': return b.title.localeCompare(a.title);
+      case 'release_asc': return (a.releaseDate ?? '').localeCompare(b.releaseDate ?? '');
+      case 'release_desc': return (b.releaseDate ?? '').localeCompare(a.releaseDate ?? '');
+      default: return northAmerica(b) - northAmerica(a);
+    }
+  });
+}
+
+function SearchBar({ query, onSearch }: { query: string; onSearch: (query: string) => void }) {
+  const [draft, setDraft] = useState<{ query: string; text: string } | null>(null);
+  const value = draft?.query === query ? draft.text : query;
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <form className="catalog-search" role="search" onSubmit={event => {
+      event.preventDefault();
+      if (!value.trim() && !query) {
+        input.current?.focus();
+        return;
+      }
+      setDraft(null);
+      onSearch(value.trim());
+    }}>
+      <label htmlFor="catalog-query">
+        <FontAwesomeIcon icon={faMagnifyingGlass} aria-hidden="true" />
+        <span className="sr-only">Search by game title</span>
+      </label>
+      <input ref={input} id="catalog-query" type="search" enterKeyHint="search" value={value}
+        placeholder="Search by game title" autoComplete="off" onChange={e => setDraft({ query, text: e.target.value })} />
+      {(value || query) && (
+        <button className="catalog-clear" type="button" aria-label="Clear search" onClick={() => {
+          setDraft(null);
+          if (query) onSearch('');
+          input.current?.focus();
+        }}>
+          <FontAwesomeIcon icon={faXmark} aria-hidden="true" />
+        </button>
+      )}
+      <button className="catalog-button catalog-submit" type="submit">Search</button>
+    </form>
+  );
+}
+
+export function Search() {
+  const { preferences, updatePreferences } = usePreferences();
+  const { platform = 'all', region = 'all', viewMode = 'grid', sortBy = 'relevance' } = preferences.search ?? {};
+  const [params, setParams] = useSearchParams();
+  const query = params.get('query')?.trim() ?? '';
+  const requestedMode = params.get('mode');
+  const mode = requestedMode === 'trending' || requestedMode === 'recent' ? requestedMode : query ? 'search' : 'recent';
+  const [showFilters, setShowFilters] = useState(false);
+  const [searchId, setSearchId] = useState(0);
+  const filters = { platform, region, viewMode, sortBy };
+  const update = (changes: Partial<SearchPreferences>) => updatePreferences({ search: { ...filters, ...changes } });
+  const filterCount = Number(platform !== 'all') + Number(region !== 'all') + Number(sortBy !== 'relevance');
+
+  useSEO({
+    title: 'Find Nintendo Switch Games - My Switch Library',
+    description: 'Search and add Nintendo Switch and Switch 2 games to your collection. Browse new releases and trending games.',
+    url: 'https://myswitchlibrary.com/search',
+  });
+
+  if (!isTheGamesDBConfigured()) return <h1>Game search is unavailable</h1>;
+
+  return (
+    <GameCatalog>
+      <SearchBar query={query} onSearch={value => {
+        if (value !== query || mode !== 'search') setParams(value ? { query: value } : {});
+        else setSearchId(id => id + 1);
+      }} />
+      <div className="catalog-toolbar">
+        <div className="catalog-modes">
+          <SegmentedControl
+            options={[
+              ...(query ? [{ value: 'search', label: 'Results', icon: <FontAwesomeIcon icon={faMagnifyingGlass} aria-hidden="true" /> }] : []),
+              { value: 'recent', label: 'Recent', icon: <FontAwesomeIcon icon={faCalendarDays} aria-hidden="true" /> },
+              { value: 'trending', label: 'Trending', icon: <FontAwesomeIcon icon={faFire} aria-hidden="true" /> },
+            ]}
+            ariaLabel="Browse games"
+            value={mode}
+            onChange={value => setParams({ ...(query && { query }), ...(value !== 'search' && { mode: value }) })}
+          />
+        </div>
+        {mode === 'recent' && <CatalogPlatform value={platform} onChange={platform => update({ platform })} />}
+        {mode === 'search' && (
+          <>
+            <button className="catalog-button catalog-filter-toggle" aria-expanded={showFilters} aria-controls="catalog-filters"
+              onClick={() => setShowFilters(value => !value)}>
+              <FontAwesomeIcon icon={faSliders} aria-hidden="true" /> Filters{filterCount > 0 && ` (${filterCount})`}
+            </button>
+            <div id="catalog-filters" className={`catalog-filters${showFilters ? ' is-open' : ''}`}>
+              <CatalogPlatform value={platform} onChange={platform => update({ platform })} />
+              <label className="catalog-field" htmlFor="catalog-region">
+                Region
+                <select id="catalog-region" value={region} onChange={e => update({ region: e.target.value === 'all' ? 'all' : Number(e.target.value) })}>
+                  <option value="all">All regions</option>
+                  {Object.entries(REGIONS).filter(([id]) => id !== '2').map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+                </select>
+              </label>
+              <label className="catalog-field" htmlFor="catalog-sort">
+                Sort by
+                <select id="catalog-sort" value={sortBy} onChange={e => update({ sortBy: e.target.value as SearchPreferences['sortBy'] })}>
+                  <option value="relevance">Relevance</option>
+                  <option value="release_desc">Newest first</option>
+                  <option value="release_asc">Oldest first</option>
+                  <option value="title_asc">Title A–Z</option>
+                  <option value="title_desc">Title Z–A</option>
+                </select>
+              </label>
             </div>
-          )}
-
-          {!isTrendingLoading && trendingData && (
-            <>
-              {/* Recently Added Section */}
-              <section className="trending-section">
-                <h2 className="trending-section-title">
-                  <FontAwesomeIcon icon={faArrowTrendUp} /> Recently Added by Community
-                </h2>
-                <p className="trending-section-subtitle">Games added by users in the last 30 days</p>
-                {trendingData.recentlyAdded.length === 0 ? (
-                  <p className="trending-empty">No recent additions yet. Be the first to add a game!</p>
-                ) : (
-                  <div className="results-grid">
-                    {trendingData.recentlyAdded.map((game) => (
-                      <TrendingGameCard 
-                        key={game.thegamesdbId} 
-                        game={game} 
-                        userGames={userGames}
-                        isAuthenticated={isAuthenticated}
-                        onQuickAdd={openQuickAdd}
-                        addingGameId={addingGameId}
-                        onViewDetails={setDetailsGameId}
-                      />
-                    ))}
-                  </div>
+          </>
+        )}
+        <SegmentedControl
+          options={[
+            { value: 'grid', label: 'Grid view', icon: <FontAwesomeIcon icon={faTableCells} aria-hidden="true" /> },
+            { value: 'list', label: 'List view', icon: <FontAwesomeIcon icon={faList} aria-hidden="true" /> },
+            { value: 'compact', label: 'Compact view', icon: <FontAwesomeIcon icon={faGripLines} aria-hidden="true" /> },
+          ]}
+          value={viewMode} onChange={viewMode => update({ viewMode })} ariaLabel="View mode" variant="buttons" size="sm" iconOnly
+        />
+      </div>
+      {mode === 'trending' ? <Trending view={viewMode} /> : (
+        <CatalogResults key={`${mode}-${platform}-${query}-${searchId}`} platform={platform} query={mode === 'search' ? query : undefined}>
+          {games => {
+            const results = mode === 'search' ? searchResults(games, filters) : games;
+            return results.length ? (
+              <>
+                {mode === 'search' && (region !== 'all' || sortBy !== 'relevance') && (
+                  <p className="catalog-filtered" role="status">Showing {results.length} of {games.length} games on this page.</p>
                 )}
-              </section>
-
-              {/* Top Games Section */}
-              <section className="trending-section">
-                <h2 className="trending-section-title">
-                  <FontAwesomeIcon icon={faFire} /> Top Games
-                </h2>
-                <p className="trending-section-subtitle">Most popular games in the community</p>
-                {trendingData.topGames.length === 0 ? (
-                  <p className="trending-empty">No data yet. Start adding games to see what's popular!</p>
-                ) : (
-                  <div className="results-grid">
-                    {trendingData.topGames.map((game) => (
-                      <TrendingGameCard 
-                        key={game.thegamesdbId} 
-                        game={game} 
-                        userGames={userGames}
-                        isAuthenticated={isAuthenticated}
-                        onQuickAdd={openQuickAdd}
-                        addingGameId={addingGameId}
-                        onViewDetails={setDetailsGameId}
-                      />
-                    ))}
-                  </div>
-                )}
-              </section>
-            </>
-          )}
-
-          {!isTrendingLoading && !trendingData && (
-            <div className="search-no-results">
-              <div className="no-results-icon"><FontAwesomeIcon icon={faFire} /></div>
-              <h3>Unable to load trending data</h3>
-              <p>Please try again later</p>
-            </div>
-          )}
-        </div>
+                <GameShelf games={results} view={viewMode} />
+              </>
+            ) : (
+              <CatalogNotice title="No matches on this page">
+                <p>Try another page or show all regions.</p>
+                <button className="catalog-button" onClick={() => update({ region: 'all' })}>Show all regions</button>
+              </CatalogNotice>
+            );
+          }}
+        </CatalogResults>
       )}
-
-      {/* Recent Releases Mode Content */}
-      {mode === 'recent' && (
-        <div className="trending-container">
-          {/* Platform filter bar for recent releases */}
-          <div className="recent-filters-bar">
-            <div className="filter-item">
-              <label htmlFor="recent-platform-filter">Platform</label>
-              <select
-                id="recent-platform-filter"
-                value={platform}
-                onChange={(e) => setPlatform(e.target.value as 'all' | Platform)}
-              >
-                <option value="all">All Switch</option>
-                <option value="Nintendo Switch">Nintendo Switch</option>
-                <option value="Nintendo Switch 2">Nintendo Switch 2</option>
-              </select>
-            </div>
-          </div>
-
-          {isRecentLoading && (
-            <div className="search-loading">
-              <div className="loading-spinner" />
-              <p>Loading recent releases...</p>
-            </div>
-          )}
-
-          {!isRecentLoading && hasRecentLoaded && recentGames.length === 0 && (
-            <div className="search-no-results">
-              <div className="no-results-icon"><FontAwesomeIcon icon={faClockRotateLeft} /></div>
-              <h3>No recent releases found</h3>
-              <p>Try changing the platform filter</p>
-            </div>
-          )}
-
-          {!isRecentLoading && recentGames.length > 0 && (
-            <section className="trending-section">
-              <h2 className="trending-section-title">
-                <FontAwesomeIcon icon={faClockRotateLeft} /> Recent Releases
-              </h2>
-              <p className="trending-section-subtitle">The latest Nintendo Switch games, sorted by release date</p>
-
-              {/* Pagination - Top */}
-              {recentTotalPages > 1 && (
-                <div className="pagination-controls">
-                  <button
-                    onClick={() => {
-                      const prev = recentPage - 1;
-                      setRecentPage(prev);
-                      loadRecentData(prev);
-                    }}
-                    disabled={recentPage === 1 || isRecentLoading}
-                    className="btn-pagination"
-                  >
-                    ← Previous
-                  </button>
-                  <span className="page-indicator">Page {recentPage} of {recentTotalPages}</span>
-                  <button
-                    onClick={() => {
-                      const next = recentPage + 1;
-                      setRecentPage(next);
-                      loadRecentData(next);
-                    }}
-                    disabled={recentPage >= recentTotalPages || isRecentLoading}
-                    className="btn-pagination"
-                  >
-                    Next →
-                  </button>
-                </div>
-              )}
-
-              <div className="results-grid">
-                {recentGames.map((game) => {
-                  const gameInLibrary = getGameInLibrary(game.id);
-                  const isAdding = addingGameId === game.id;
-                  return (
-                    <article
-                      key={`${game.id}-${game.region_id}`}
-                      className="result-card grid trending clickable"
-                      onClick={() => setDetailsGameId(game.id)}
-                      role="button"
-                      tabIndex={0}
-                      onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setDetailsGameId(game.id); } }}
-                      aria-label={`View details for ${game.title}`}
-                    >
-                      <div className="result-cover">
-                        {game.coverUrl ? (
-                          <img src={game.coverUrl} alt={game.title} loading="lazy" />
-                        ) : (
-                          <div className="cover-placeholder">
-                            <span><FontAwesomeIcon icon={faGamepad} /></span>
-                          </div>
-                        )}
-                        {gameInLibrary && (
-                          <div className="added-badge">✓ In Library</div>
-                        )}
-                      </div>
-                      <div className="result-info">
-                        <h3 className="result-title">{game.title}</h3>
-                        <div className="result-meta">
-                          <span className={`platform-badge ${game.platformId === PLATFORM_IDS.NINTENDO_SWITCH_2 ? 'switch2' : 'switch'}`}>
-                            {game.platformId === PLATFORM_IDS.NINTENDO_SWITCH_2 ? 'Switch 2' : 'Switch'}
-                          </span>
-                          {game.region_id !== undefined && <span className="region-badge">{getRegionName(game.region_id)}</span>}
-                          {game.releaseDate && (
-                            <span className="release-date"><FontAwesomeIcon icon={faCalendar} /> {formatDate(game.releaseDate)}</span>
-                          )}
-                        </div>
-                        <div className="result-actions">
-                          {isAuthenticated ? (
-                            gameInLibrary ? (
-                              <span className="in-library-text">In your library</span>
-                            ) : (
-                              <button
-                                className="btn-add-to-collection"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  openQuickAdd({
-                                    thegamesdbId: game.id,
-                                    title: game.title,
-                                    coverUrl: game.coverUrl,
-                                    platformId: game.platformId,
-                                  });
-                                }}
-                                disabled={isAdding}
-                              >
-                                {isAdding ? <><FontAwesomeIcon icon={faHourglassHalf} /> Adding...</> : '+ Add to Collection'}
-                              </button>
-                            )
-                          ) : (
-                            <span className="login-hint">Sign in to add games</span>
-                          )}
-                        </div>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-
-              {/* Pagination - Bottom */}
-              {recentTotalPages > 1 && (
-                <div className="pagination-controls pagination-bottom">
-                  <button
-                    onClick={() => {
-                      const prev = recentPage - 1;
-                      setRecentPage(prev);
-                      loadRecentData(prev);
-                    }}
-                    disabled={recentPage === 1 || isRecentLoading}
-                    className="btn-pagination"
-                  >
-                    ← Previous
-                  </button>
-                  <span className="page-indicator">Page {recentPage} of {recentTotalPages}</span>
-                  <button
-                    onClick={() => {
-                      const next = recentPage + 1;
-                      setRecentPage(next);
-                      loadRecentData(next);
-                    }}
-                    disabled={recentPage >= recentTotalPages || isRecentLoading}
-                    className="btn-pagination"
-                  >
-                    Next →
-                  </button>
-                </div>
-              )}
-            </section>
-          )}
-        </div>
-      )}
-
-      {/* Quick Add Modal */}
-      {quickAddGame && (
-        <div className="modal-overlay" onClick={() => setQuickAddGame(null)}>
-          <div className="quick-add-modal" onClick={(e) => e.stopPropagation()}>
-            <header className="modal-header">
-              <h2>Add to Collection</h2>
-              <button onClick={() => setQuickAddGame(null)} className="modal-close"><FontAwesomeIcon icon={faXmark} /></button>
-            </header>
-            <div className="quick-add-content">
-              <div className="quick-add-game-info">
-                {quickAddGame.boxartUrl && (
-                  <img src={quickAddGame.boxartUrl} alt={quickAddGame.title} className="quick-add-cover" />
-                )}
-                <div className="quick-add-details">
-                  <h3>{quickAddGame.title}</h3>
-                  <p className="release-date"><FontAwesomeIcon icon={faCalendar} /> {formatDate(quickAddGame.releaseDate)}</p>
-                </div>
-              </div>
-              <div className="quick-add-options">
-                <div className="form-group">
-                  <label htmlFor="quick-add-status">Status</label>
-                  <select
-                    id="quick-add-status"
-                    value={quickAddStatus}
-                    onChange={(e) => setQuickAddStatus(e.target.value as GameStatus)}
-                    className="form-select"
-                  >
-                    <option value="Owned">Owned</option>
-                    <option value="Wishlist">Wishlist</option>
-                    <option value="Borrowed">Borrowed</option>
-                    <option value="Lent">Lent</option>
-                    <option value="Sold">Sold</option>
-                  </select>
-                </div>
-                <div className="form-group">
-                  <label>Platform</label>
-                  <SegmentedControl
-                    options={[
-                      { value: 'Nintendo Switch', label: 'Switch', icon: <FontAwesomeIcon icon={faGamepad} /> },
-                      { value: 'Nintendo Switch 2', label: 'Switch 2', icon: <FontAwesomeIcon icon={faGamepad} /> },
-                    ]}
-                    value={quickAddPlatform}
-                    onChange={(value) => setQuickAddPlatform(value as Platform)}
-                    ariaLabel="Platform"
-                    variant="buttons"
-                    fullWidth
-                  />
-                </div>
-                <div className="form-group">
-                  <label>Format</label>
-                  <SegmentedControl
-                    options={[
-                      { value: 'Physical', label: 'Physical', icon: <FontAwesomeIcon icon={faBox} /> },
-                      { value: 'Digital', label: 'Digital', icon: <FontAwesomeIcon icon={faCloud} /> },
-                    ]}
-                    value={quickAddFormat}
-                    onChange={(value) => setQuickAddFormat(value as Format)}
-                    ariaLabel="Game format"
-                    variant="buttons"
-                    fullWidth
-                  />
-                </div>
-                <div className="form-group">
-                  <label className="checkbox-label">
-                    <input
-                      type="checkbox"
-                      checked={quickAddCompleted}
-                      onChange={(e) => setQuickAddCompleted(e.target.checked)}
-                    />
-                    <span>Completed/Beaten</span>
-                  </label>
-                </div>
-              </div>
-              <div className="quick-add-actions">
-                <button className="btn-cancel" onClick={() => setQuickAddGame(null)}>
-                  Cancel
-                </button>
-                <button className="btn-confirm-add" onClick={handleQuickAdd}>
-                  Add to Collection
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Delete Confirmation Modal */}
-      {gameToDelete && (
-        <div className="modal-overlay" onClick={() => setGameToDelete(null)}>
-          <div className="delete-confirmation-modal" onClick={(e) => e.stopPropagation()}>
-            <header className="modal-header">
-              <h2><FontAwesomeIcon icon={faTriangleExclamation} /> Remove from Library</h2>
-              <button onClick={() => setGameToDelete(null)} className="modal-close"><FontAwesomeIcon icon={faXmark} /></button>
-            </header>
-            <div className="modal-content">
-              <p>Are you sure you want to remove <strong>{gameToDelete.searchResult.title}</strong> from your library?</p>
-              <p className="warning-text">This action cannot be undone.</p>
-            </div>
-            <div className="modal-actions">
-              <button className="btn-cancel" onClick={() => setGameToDelete(null)}>
-                Cancel
-              </button>
-              <button className="btn-delete" onClick={confirmDelete}>
-                Remove from Library
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Manual Add Modal */}
-      {showManualAddModal && (
-        <ManualAddGameModal
-          onClose={() => setShowManualAddModal(false)}
-          onAdd={handleManualAdd}
-        />
-      )}
-
-      {/* First Game Celebration Modal */}
-      {showCelebrationModal && (
-        <FirstGameCelebrationModal
-          gameTitle={firstGameTitle}
-          onEnableSharing={handleCelebrationEnableSharing}
-          onDismiss={handleCelebrationDismiss}
-        />
-      )}
-
-      {/* Share Library Modal (from celebration flow) */}
-      {showShareModal && user && (
-        <ShareLibraryModal
-          userId={user.id}
-          onClose={() => setShowShareModal(false)}
-          onSharingEnabled={handleSharingEnabled}
-        />
-      )}
-
-      {/* Game Details Modal */}
-      {detailsGameId && (
-        <GameDetailsModal
-          gameId={detailsGameId}
-          onClose={() => setDetailsGameId(null)}
-        />
-      )}
-    </div>
+    </GameCatalog>
   );
 }

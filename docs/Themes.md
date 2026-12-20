@@ -6,14 +6,14 @@ Switch Library includes multiple themes to customize your experience. Each theme
 
 ### Light Theme
 The default light theme with clean whites and Nintendo Red accents.
-- **Background**: Clean white (#ffffff)
-- **Primary Color**: Nintendo Red (#e60012)
+- **Background**: Cool off-white (#f6f7fa)
+- **Primary Color**: Red (#d50c2c)
 - **Best for**: Bright environments, daytime use
 
 ### Dark Theme
 A modern dark theme that's easy on the eyes.
-- **Background**: Dark gray (#1a1a1a)
-- **Primary Color**: Nintendo Red (#e60012)
+- **Background**: Ink (#101219)
+- **Primary Color**: Red (#d50c2c)
 - **Best for**: Low-light environments, nighttime use
 
 ### System Theme
@@ -28,7 +28,7 @@ Inspired by the iconic Nintendo Entertainment System (1983). Features the charac
 - **Background**: Cool blue-gray tones (#c8c8cc) matching NES console plastic
 - **Primary Color**: Bold NES Red (#e40521) - the true Nintendo Red
 - **Accent**: Black and red stripes reminiscent of the console's controller ports
-- **Header**: Gray gradient with bold red/black striped top bar
+- **Header**: Gray with a red and charcoal striped top bar
 - **Buttons**: Chunky 3D style with pressed effect (like NES controller buttons)
 - **Tags**: Blue for physical (NES cartridge-inspired), red for digital
 
@@ -55,7 +55,7 @@ Inspired by the Japanese Family Computer (1983). Features warm cream colors and 
 - **Background**: Warm cream/ivory (#faf5ec) like the Famicom shell
 - **Primary Color**: Authentic Famicom Red (#ce2029)
 - **Accent**: Gold trim (#d4a520) from the controller buttons and accents
-- **Header**: Rich red gradient with gold/cream striped top bar
+- **Header**: Cream with a gold and red striped top bar
 - **Buttons**: Warm style with gold-accented secondary buttons
 - **Tags**: Red for physical, gold for digital
 
@@ -76,10 +76,8 @@ Inspired by the Japanese Family Computer (1983). Features warm cream colors and 
 
 ## How to Change Themes
 
-1. Click your **avatar/profile icon** in the header
-2. Navigate to **Settings**
-3. Find the **Theme** section
-4. Select your preferred theme from the options
+1. Open **Settings** using the avatar or gear in the header.
+2. Select a theme under **Appearance**.
 
 Your theme preference is saved locally and will persist across sessions.
 
@@ -104,15 +102,14 @@ Themes are implemented using CSS custom properties (variables) on the `:root` el
 ### Theme-Specific Component Styling
 
 Key components have theme-specific overrides:
-- **Header** ([Header.css](../src/components/Header.css)) - Themed gradients and stripe patterns
+- **Header** ([Header.css](../src/components/Header.css)) - Retro stripe patterns
 - **Buttons** ([Button.css](../src/components/Button.css)) - 3D pressed effects for retro themes
 - **Bottom Navigation** ([BottomNavigation.css](../src/components/BottomNavigation.css)) - Mobile nav styling
 - **Footer** ([Layout.css](../src/components/Layout.css)) - Footer background and accents
-- **API Allowance** ([ApiAllowanceFooter.css](../src/components/ApiAllowanceFooter.css)) - Status indicator styling
 
 ### usePreferences Hook
 
-Theme state is managed by the `usePreferences` hook ([src/hooks/usePreferences.ts](../src/hooks/usePreferences.ts)):
+The `usePreferences` hook ([src/hooks/usePreferences.ts](../src/hooks/usePreferences.ts)) shares theme state between pages. [App.tsx](../src/App.tsx) applies the selected theme and listens for operating system changes only in System mode.
 
 ```typescript
 type Theme = 'light' | 'dark' | 'nes' | 'famicom' | 'system';
@@ -124,7 +121,7 @@ setTheme('nes'); // Changes to NES theme
 ## Accessibility
 
 All themes are designed with accessibility in mind:
-- ✅ **WCAG 2.2 AA compliant** contrast ratios for text
+- **Contrast**: Check text and control states against WCAG 2.2 AA in each theme.
 - ✅ **Focus indicators** visible in all themes
 - ✅ **Color not sole indicator** - icons and text supplement color coding
 - ✅ **Keyboard navigation** works identically across themes

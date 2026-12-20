@@ -8,17 +8,16 @@ export function NetworkStatus() {
   const [showOfflineBanner, setShowOfflineBanner] = useState(!navigator.onLine);
 
   useEffect(() => {
+    let timer: number;
     const handleOnline = () => {
       setIsOnline(true);
-      setShowOfflineBanner(true); // Show "Back online" message
-      
-      // Auto-dismiss after 3 seconds
-      setTimeout(() => {
-        setShowOfflineBanner(false);
-      }, 3000);
+      setShowOfflineBanner(true);
+      clearTimeout(timer);
+      timer = window.setTimeout(() => setShowOfflineBanner(false), 3000);
     };
 
     const handleOffline = () => {
+      clearTimeout(timer);
       setIsOnline(false);
       setShowOfflineBanner(true);
     };
@@ -27,6 +26,7 @@ export function NetworkStatus() {
     window.addEventListener('offline', handleOffline);
 
     return () => {
+      clearTimeout(timer);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
@@ -53,9 +53,7 @@ export function NetworkStatus() {
           {isOnline ? (
             'Back online'
           ) : (
-            <>
-              You're offline. Your library and friends list are cached and viewable, but adding, editing, or deleting is disabled.
-            </>
+            'Offline · Saved data is read-only and may be out of date.'
           )}
         </span>
       </div>

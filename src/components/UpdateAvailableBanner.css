@@ -1,6 +1,6 @@
 .update-banner {
   position: fixed;
-  bottom: 0;
+  bottom: var(--bottom-inset);
   left: 0;
   right: 0;
   background: linear-gradient(135deg, var(--primary) 0%, var(--primary-hover) 100%);

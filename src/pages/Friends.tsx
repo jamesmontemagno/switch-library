@@ -1,605 +1,310 @@
-import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+import {
+  faArrowsLeftRight, faBookOpen, faLink, faPenToSquare, faRotate, faUserGroup, faUserMinus, faUserPlus,
+} from '@fortawesome/free-solid-svg-icons';
 import { useAuth } from '../hooks/useAuth';
-import { usePreferences } from '../hooks/usePreferences';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { usePreferences, type UserPreferences } from '../hooks/usePreferences';
 import { useSEO } from '../hooks/useSEO';
 import { useToast } from '../contexts/ToastContext';
-import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { followUser, getFollowers, getFollowing, getShareProfile } from '../services/database';
+import {
+  cacheFriendsData, cacheFollowersData, getOfflineCacheSession, loadCachedFriendsData, loadCachedFollowersData,
+} from '../services/offlineCache';
 import { logger } from '../services/logger';
 import type { FriendWithDetails, FollowerEntry } from '../types';
-import { 
-  getFollowing, 
-  getFollowers,
-  getShareProfile, 
-  followUser
-} from '../services/database';
-import { cacheFriendsData, cacheFollowersData, loadCachedFriendsData, loadCachedFollowersData } from '../services/offlineCache';
 import { AddFriendModal } from '../components/AddFriendModal';
 import { RemoveFriendModal } from '../components/RemoveFriendModal';
 import { EditNicknameModal } from '../components/EditNicknameModal';
-import { ShareLibraryModal } from '../components/ShareLibraryModal';
+import { ShareLibraryModal, SocialAvatar } from '../components/ShareLibraryModal';
 import { SegmentedControl } from '../components/SegmentedControl';
-import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { faUserGroup, faMagnifyingGlass, faEye, faPenToSquare, faArrowsLeftRight, faUserPlus, faRotate, faUserCheck, faUsers, faUserMinus, faLink, faGear } from '@fortawesome/free-solid-svg-icons';
 import './Friends.css';
 
-type SortOption = 'added_desc' | 'added_asc' | 'nickname_asc' | 'nickname_desc' | 'games_desc' | 'games_asc';
-type TabType = 'following' | 'followers';
+type SortOption = NonNullable<UserPreferences['friends']>['sortBy'];
+type Tab = 'following' | 'followers';
+type Dialog = { type: 'add' | 'share' } | { type: 'edit' | 'remove'; friend: FriendWithDetails };
+type Connection = FriendWithDetails | FollowerEntry;
+
+function connectionName(person: Connection) {
+  if ('friendShareId' in person) return person.nickname;
+  return (person.followerShareId && person.profile?.displayName) || 'Anonymous';
+}
 
 export function Friends() {
   const { user } = useAuth();
-  const navigate = useNavigate();
-  const { preferences, updatePreferences } = usePreferences();
-  const toast = useToast();
-  const isOnline = useOnlineStatus();
-  
+  const online = useOnlineStatus();
+  const [tab, setTab] = useState<Tab>('following');
   useSEO({
     title: 'Following - My Switch Library',
-    description: 'Manage your Nintendo Switch gaming connections. View their collections, compare libraries, and discover shared games.',
+    description: 'Find friends, explore their Nintendo Switch collections and compare libraries.',
     url: 'https://myswitchlibrary.com/friends',
   });
-  
-  const [activeTab, setActiveTab] = useState<TabType>('following');
-  const [following, setFollowing] = useState<FriendWithDetails[]>([]);
-  const [followers, setFollowers] = useState<FollowerEntry[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [sortBy, setSortBy] = useState<SortOption>(preferences.friends?.sortBy || 'added_desc');
-  
-  // Modal states
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [showShareModal, setShowShareModal] = useState(false);
-  const [editingFriend, setEditingFriend] = useState<FriendWithDetails | null>(null);
-  const [removingFriend, setRemovingFriend] = useState<FriendWithDetails | null>(null);
-  
-  // Compare functionality
-  const [userShareId, setUserShareId] = useState<string | null>(null);
-  const [hasSharingEnabled, setHasSharingEnabled] = useState<boolean>(false);
-  const [comparingFriend, setComparingFriend] = useState<string | null>(null);
-  
-  // Processing states
-  const [processingAction, setProcessingAction] = useState<string | null>(null);
 
-  // Save preferences when sort changes
-  useEffect(() => {
-    updatePreferences({
-      friends: {
-        sortBy,
-      },
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sortBy]);
+  // A change of user or connection discards dialogs and any outstanding online requests.
+  return user && <Connections key={`${user.id}:${online}`} userId={user.id} online={online} tab={tab} setTab={setTab} />;
+}
 
-  // Load following, followers, and requests on mount
-  const fetchData = useCallback(async () => {
-    if (!user) return;
-    
-    // Load from cache immediately for instant display
-    const cachedFollowing = loadCachedFriendsData(user.id);
-    const cachedFollowers = loadCachedFollowersData(user.id);
-    
-    if (cachedFollowing || cachedFollowers) {
-      setFollowing(cachedFollowing || []);
-      setFollowers(cachedFollowers || []);
-      setIsLoading(false);
-      logger.info('Friends data loaded from cache instantly', { 
-        followingCount: cachedFollowing?.length || 0,
-        followersCount: cachedFollowers?.length || 0
-      });
-    } else {
-      setIsLoading(true);
-    }
-    
-    try {
-      if (isOnline) {
-        // Online: fetch fresh data from database and update cache
-        const [userFollowing, userFollowers, shareProfile] = await Promise.all([
-          getFollowing(user.id),
-          getFollowers(user.id),
-          getShareProfile(user.id),
-        ]);
-        setFollowing(userFollowing);
-        setFollowers(userFollowers);
-        setUserShareId(shareProfile?.shareId || null);
-        setHasSharingEnabled(shareProfile?.enabled || false);
-        
-        // Cache for offline use and future instant loads
-        cacheFriendsData(user.id, userFollowing);
-        cacheFollowersData(user.id, userFollowers);
-        
-        logger.info('Friends data refreshed from database', { 
-          followingCount: userFollowing.length,
-          followersCount: userFollowers.length
-        });
-      } else {
-        // Offline: we already loaded from cache above
-        if (!cachedFollowing && !cachedFollowers) {
-          setFollowing([]);
-          setFollowers([]);
-        }
-        setUserShareId(null);
-        setHasSharingEnabled(false);
-      }
-    } catch (error) {
-      console.error('Failed to load data:', error);
-      // If we didn't have cache and there's an error, try loading from cache one more time
-      if (!cachedFollowing && !cachedFollowers) {
-        const fallbackFollowing = loadCachedFriendsData(user.id);
-        const fallbackFollowers = loadCachedFollowersData(user.id);
-        setFollowing(fallbackFollowing || []);
-        setFollowers(fallbackFollowers || []);
-      }
-    } finally {
-      setIsLoading(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user]); // isOnline intentionally omitted - we check it at runtime but don't want to refetch on status changes
+interface ConnectionsProps {
+  userId: string;
+  online: boolean;
+  tab: Tab;
+  setTab: (tab: Tab) => void;
+}
 
-  useEffect(() => {
-    fetchData();
-  }, [fetchData]);
+function Connections({ userId, online, tab, setTab }: ConnectionsProps) {
+  const toast = useToast();
+  const { preferences, updatePreferences } = usePreferences();
+  const [query, setQuery] = useState('');
+  const [sort, setSort] = useState<SortOption>(preferences.friends?.sortBy ?? 'added_desc');
+  const [following, setFollowing] = useState(() => loadCachedFriendsData(userId));
+  const [followers, setFollowers] = useState(() => loadCachedFollowersData(userId));
+  const [shareId, setShareId] = useState<string | null>(null);
+  const [state, setState] = useState<'loading' | 'ready' | 'error' | 'offline'>(online ? 'loading' : 'offline');
+  const [revision, setRevision] = useState(0);
+  const [pending, setPending] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const mounted = useRef(false);
 
-  // Handler for when sharing is enabled
-  const handleSharingEnabled = useCallback(async () => {
-    if (!user) return;
-    try {
-      const shareProfile = await getShareProfile(user.id);
-      setUserShareId(shareProfile?.shareId || null);
-      setHasSharingEnabled(shareProfile?.enabled || false);
-      toast.success('Sharing enabled successfully!');
-    } catch (error) {
-      console.error('Failed to refresh share profile:', error);
-    }
-  }, [user, toast]);
-
-  // Log the current logged-in user for debugging
-  useEffect(() => {
-    if (user) {
-      logger.info('Friends page loaded', {
-        userId: user.id,
-        displayName: user.displayName,
-        email: user.email,
-      });
-    }
-  }, [user]);
-
-  // Filter and sort following
-  const filteredFollowing = following
-    .filter(person => {
-      const matchesSearch = person.nickname.toLowerCase().includes(searchQuery.toLowerCase());
-      return matchesSearch;
-    })
-    .sort((a, b) => {
-      switch (sortBy) {
-        case 'added_desc':
-          return new Date(b.addedAt).getTime() - new Date(a.addedAt).getTime();
-        case 'added_asc':
-          return new Date(a.addedAt).getTime() - new Date(b.addedAt).getTime();
-        case 'nickname_asc':
-          return a.nickname.localeCompare(b.nickname);
-        case 'nickname_desc':
-          return b.nickname.localeCompare(a.nickname);
-        case 'games_desc':
-          return b.gameCount - a.gameCount;
-        case 'games_asc':
-          return a.gameCount - b.gameCount;
-        default:
-          return 0;
-      }
-    });
-
-  const handleCompare = async (friend: FriendWithDetails) => {
-    if (!user) return;
-    
-    // Prevent comparison when offline
-    if (!isOnline) {
-      alert('You are offline. Comparison is not available in offline mode.');
-      return;
-    }
-    
-    // Check if user has sharing enabled
-    if (!userShareId) {
-      setComparingFriend(friend.id);
-      setTimeout(() => setComparingFriend(null), 3000);
-      return;
-    }
-    
-    // Navigate to compare page
-    navigate(`/compare/${userShareId}/${friend.friendShareId}`);
-  };
-
-  // Handle following a follower back
-  const handleFollowFollower = async (follower: FollowerEntry) => {
-    if (!user || !follower.followerShareId) return;
-    
-    // Prevent following when offline
-    if (!isOnline) {
-      alert('You are offline. Following users is not available in offline mode.');
-      return;
-    }
-    
-    setProcessingAction(follower.followerUserId);
-    
-    try {
-      const success = await followUser(user.id, follower.followerShareId, follower.profile?.displayName || 'User');
-      if (success) {
-        toast.success(`Now following ${follower.profile?.displayName || 'user'}`);
-        await fetchData();
-      } else {
-        toast.error('Failed to follow');
-      }
-    } catch (error) {
-      console.error('Failed to follow:', error);
-      // Show specific error message if available
-      const errorMessage = error instanceof Error ? error.message : 'Failed to follow';
-      toast.error(errorMessage);
-    } finally {
-      setProcessingAction(null);
-    }
-  };
-
-  if (isLoading) {
-    return (
-      <div className="friends">
-        <div className="loading-container">
-          <div className="loading-spinner" aria-label="Loading" />
-          <p>Loading...</p>
-        </div>
-      </div>
-    );
+  function refresh() {
+    if (!navigator.onLine) return;
+    setState('loading');
+    setRevision(current => current + 1);
   }
 
+  useEffect(() => {
+    if (!online) return;
+    mounted.current = true;
+    window.addEventListener('library-sharing-changed', refresh);
+    return () => {
+      mounted.current = false;
+      window.removeEventListener('library-sharing-changed', refresh);
+    };
+  }, [online]);
+
+  useEffect(() => {
+    if (!online || !navigator.onLine) return;
+    let current = true;
+    const session = getOfflineCacheSession();
+    const valid = () => current && navigator.onLine && session === getOfflineCacheSession();
+    const options = { throwOnError: true };
+    Promise.all([
+      getFollowing(userId, options),
+      getFollowers(userId, options),
+      getShareProfile(userId, options),
+    ]).then(([list, audience, profile]) => {
+      if (!valid()) return;
+      setFollowing(list);
+      setFollowers(audience);
+      setShareId(profile?.enabled ? profile.shareId : null);
+      cacheFriendsData(userId, list);
+      cacheFollowersData(userId, audience);
+      setState('ready');
+    }).catch(error => {
+      if (!valid()) return;
+      logger.error('Could not refresh connections', error);
+      setState('error');
+    });
+    return () => { current = false; };
+  }, [userId, online, revision]);
+
+  async function followBack(person: FollowerEntry) {
+    if (!navigator.onLine || !shareId || !person.followerShareId || pending) return;
+    setPending(person.id);
+    try {
+      const name = connectionName(person);
+      const result = await followUser(userId, person.followerShareId, name);
+      if (!mounted.current || !navigator.onLine) return;
+      if (result) {
+        toast.success(`Now following ${name}`);
+        refresh();
+      } else {
+        toast.error('Could not follow this library. Refresh and try again.');
+      }
+    } catch (error) {
+      if (mounted.current && navigator.onLine) {
+        toast.error(error instanceof Error ? error.message : 'Could not follow this library.');
+      }
+    } finally {
+      if (mounted.current && navigator.onLine) setPending(null);
+    }
+  }
+
+  const ready = state === 'ready';
+  const list: Connection[] | null = tab === 'following' ? following : followers;
+  const search = query.trim().toLowerCase();
+  const results = (list ?? []).filter(person => connectionName(person).toLowerCase().includes(search))
+    .sort((a, b) => {
+      const direction = sort.endsWith('_asc') ? 1 : -1;
+      if (sort.startsWith('added')) return direction * (Date.parse(a.addedAt) - Date.parse(b.addedAt));
+      if (sort.startsWith('games')) return direction * (a.gameCount - b.gameCount);
+      return direction * connectionName(a).localeCompare(connectionName(b));
+    });
+  const close = () => setDialog(null);
+  const saved = () => {
+    close();
+    refresh();
+  };
+
   return (
-    <div className="friends">
-      <header className="friends-header">
+    <div className="social-page friends-page">
+      <header className="social-heading">
         <div>
-          <h1><FontAwesomeIcon icon={faUserGroup} /> Following</h1>
+          <span className="eyebrow">Community</span>
+          <h1>Friends</h1>
         </div>
-        <div className="header-actions">
-          <button 
-            onClick={() => {
-              if (!isOnline) {
-                alert('You are offline. Refreshing is not available in offline mode.');
-                return;
-              }
-              fetchData();
-            }} 
-            className="btn-refresh" 
-            title={!isOnline ? 'Refresh not available offline' : 'Refresh'}
-            disabled={!isOnline}
-          >
-            <FontAwesomeIcon icon={faRotate} />
-          </button>
-          <button 
-            onClick={() => {
-              if (!isOnline) {
-                alert('You are offline. Sharing settings are not available in offline mode.');
-                return;
-              }
-              setShowShareModal(true);
-            }} 
-            className={`btn-share ${hasSharingEnabled ? 'active' : ''}`}
-            title={!isOnline ? 'Sharing settings not available offline' : 'Manage Sharing Settings'}
-            disabled={!isOnline}
-          >
-            <FontAwesomeIcon icon={faLink} /> {showShareModal ? 'Hide Sharing' : 'Share'}
-          </button>
-          <button 
-            onClick={() => {
-              if (!isOnline) {
-                alert('You are offline. Following users is not available in offline mode.');
-                return;
-              }
-              setShowAddModal(true);
-            }} 
-            className="btn-add-friend"
-            disabled={!hasSharingEnabled || !isOnline}
-            title={!isOnline ? 'Following not available offline' : !hasSharingEnabled ? 'Enable sharing on your library first' : 'Follow a user'}
-            style={!hasSharingEnabled || !isOnline ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
-          >
-            <FontAwesomeIcon icon={faUserPlus} />
-            Follow User
-          </button>
-        </div>
-      </header>
-
-      {/* Warning banner if sharing is not enabled */}
-      {!hasSharingEnabled && (
-        <div style={{
-          padding: '1rem',
-          margin: '0 0 1.5rem 0',
-          backgroundColor: 'rgba(251, 191, 36, 0.1)',
-          border: '1px solid rgba(251, 191, 36, 0.3)',
-          borderRadius: '0.5rem',
-          display: 'flex',
-          alignItems: 'flex-start',
-          gap: '0.75rem',
-        }}>
-          <span style={{ fontSize: '1.25rem', flexShrink: 0 }}>⚠️</span>
-          <div style={{ flex: 1 }}>
-            <strong style={{ display: 'block', marginBottom: '0.25rem' }}>Sharing Required to Follow Others</strong>
-            <p style={{ margin: 0, fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
-              You must enable sharing on your library before you can follow other users. 
-              This ensures a reciprocal community where everyone shares their collections.
-            </p>
-            <button
-              onClick={() => setShowShareModal(true)}
-              style={{
-                marginTop: '0.75rem',
-                padding: '0.5rem 1rem',
-                backgroundColor: 'var(--primary)',
-                color: 'white',
-                border: 'none',
-                borderRadius: '0.375rem',
-                cursor: 'pointer',
-                fontSize: '0.875rem',
-                fontWeight: '600',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.5rem',
-              }}
-            >
-              <FontAwesomeIcon icon={faGear} />
-              Manage Sharing Settings
+        {online && (
+          <div className="social-actions">
+            <button className="social-button" onClick={refresh} disabled={state === 'loading'} aria-label="Refresh friends" title="Refresh friends">
+              <FontAwesomeIcon icon={faRotate} />
             </button>
-          </div>
-        </div>
-      )}
-
-      {/* Tabs */}
-      <div className="friends-tabs-container">
-        <SegmentedControl
-          options={[
-            { value: 'following', label: 'Following', icon: <FontAwesomeIcon icon={faUserCheck} />, count: following.length },
-            { value: 'followers', label: 'Followers', icon: <FontAwesomeIcon icon={faUsers} />, count: followers.length },
-          ]}
-          value={activeTab}
-          onChange={(value) => setActiveTab(value as TabType)}
-          ariaLabel="Friends tabs"
-          variant="default"
-        />
-      </div>
-
-      {/* Following Tab */}
-      <div style={{ display: activeTab === 'following' ? 'block' : 'none' }}>
-        {following.length > 0 && (
-          <div className="friends-toolbar">
-            <input
-              type="search"
-              placeholder="Search following..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="search-input"
-              aria-label="Search following"
-            />
-            
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as SortOption)}
-              className="filter-select"
-              aria-label="Sort following"
-            >
-              <option value="added_desc">Date Added ↓</option>
-              <option value="added_asc">Date Added ↑</option>
-              <option value="nickname_asc">Nickname A-Z</option>
-              <option value="nickname_desc">Nickname Z-A</option>
-              <option value="games_desc">Game Count ↓</option>
-              <option value="games_asc">Game Count ↑</option>
-            </select>
-          </div>
-        )}
-
-        {filteredFollowing.length === 0 ? (
-          <div className="empty-state">
-            {following.length === 0 ? (
-              <>
-                <div className="empty-icon">
-                  <FontAwesomeIcon icon={faUserGroup} />
-                </div>
-                <h2>Not following anyone yet</h2>
-                <p>
-                  Visit a shared library and click "Follow" to add them here.<br />
-                  You can also follow users directly by entering their share URL.
-                </p>
-                <button onClick={() => setShowAddModal(true)} className="btn-add-friend">
-                  <FontAwesomeIcon icon={faUserPlus} />
-                  Follow Your First User
-                </button>
-                <div className="example-url">
-                  Example: https://myswitchlibrary.com/shared/abc-123-xyz
-                </div>
-              </>
-            ) : (
-              <>
-                <div className="empty-icon">
-                  <FontAwesomeIcon icon={faMagnifyingGlass} />
-                </div>
-                <h2>No matches found</h2>
-                <p>Try adjusting your search.</p>
-              </>
+            <button className={`social-button ${ready && !shareId ? 'social-primary' : ''}`} onClick={() => setDialog({ type: 'share' })}>
+              <FontAwesomeIcon icon={faLink} /> Share library
+            </button>
+            {ready && shareId && (
+              <button className="social-button social-primary" onClick={() => setDialog({ type: 'add' })}>
+                <FontAwesomeIcon icon={faUserPlus} /> Follow user
+              </button>
             )}
           </div>
-        ) : (
-          <div className="friends-grid">
-              {filteredFollowing.map((person) => (
-                <div key={person.id} className="friend-card">
-                  <div className="friend-card-header">
-                    <img
-                      src={person.profile?.avatarUrl || '/android-chrome-192x192.png'}
-                      alt={person.nickname}
-                      className="friend-avatar"
-                      onError={(e) => {
-                        const target = e.target as HTMLImageElement;
-                        target.src = '/android-chrome-192x192.png';
-                      }}
-                    />
-                    <div className="friend-info">
-                      <h3>{person.nickname}</h3>
-                      <p>
-                        {person.gameCount} {person.gameCount === 1 ? 'game' : 'games'}
-                        {person.theyFollowYou && <span className="follows-you-badge"> • Follows you</span>}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="friend-actions">
-                    <button
-                      onClick={() => {
-                        if (!isOnline) {
-                          alert('You are offline. Viewing shared libraries is not available in offline mode.');
-                          return;
-                        }
-                        navigate(`/shared/${person.friendShareId}`);
-                      }}
-                      title={!isOnline ? 'Viewing not available offline' : 'View Library'}
-                      disabled={!isOnline}
-                    >
-                      <FontAwesomeIcon icon={faEye} /> View
-                    </button>
-                    {comparingFriend === person.id ? (
-                      <div className="compare-button-wrapper">
-                        <button disabled title="Enable sharing in Settings">
-                          <FontAwesomeIcon icon={faArrowsLeftRight} /> Compare
-                        </button>
-                        <span className="compare-tooltip">
-                          Enable sharing in Settings to compare
-                        </span>
-                      </div>
-                    ) : (
-                      <button
-                        onClick={() => handleCompare(person)}
-                        title={!isOnline ? 'Comparison not available offline' : 'Compare Libraries'}
-                        disabled={!isOnline}
-                      >
-                        <FontAwesomeIcon icon={faArrowsLeftRight} /> Compare
-                      </button>
-                    )}
-                    <button
-                      onClick={() => {
-                        if (!isOnline) {
-                          alert('You are offline. Editing is not available in offline mode.');
-                          return;
-                        }
-                        setEditingFriend(person);
-                      }}
-                      title={!isOnline ? 'Editing not available offline' : 'Edit Nickname'}
-                      disabled={!isOnline}
-                    >
-                      <FontAwesomeIcon icon={faPenToSquare} /> Edit
-                    </button>
-                    <button
-                      onClick={() => {
-                        if (!isOnline) {
-                          alert('You are offline. Unfollowing is not available in offline mode.');
-                          return;
-                        }
-                        setRemovingFriend(person);
-                      }}
-                      title={!isOnline ? 'Unfollowing not available offline' : 'Unfollow'}
-                      disabled={!isOnline}
-                    >
-                      <FontAwesomeIcon icon={faUserMinus} /> Unfollow
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-      </div>
+        )}
+      </header>
 
-      {/* Followers Tab */}
-      <div style={{ display: activeTab === 'followers' ? 'block' : 'none' }}>
-        {followers.length === 0 ? (
-          <div className="empty-state">
-            <div className="empty-icon">
-              <FontAwesomeIcon icon={faUsers} />
-            </div>
-            <h2>No followers yet</h2>
-            <p>
-              Share your library link to let others follow you!<br />
-              When someone follows you, they'll appear here.
-            </p>
-          </div>
-        ) : (
-          <div className="requests-list">
-              {followers.map((follower) => (
-                <div key={follower.followerUserId} className="request-card">
-                  <div className="request-card-header">
-                    <img
-                      src={follower.profile?.avatarUrl || '/android-chrome-192x192.png'}
-                      alt={follower.profile?.displayName || 'User'}
-                      className="request-avatar"
-                      onError={(e) => {
-                        const target = e.target as HTMLImageElement;
-                        target.src = '/android-chrome-192x192.png';
-                      }}
-                    />
-                    <div className="request-info">
-                      <h3>{follower.profile?.displayName || 'Unknown User'}</h3>
-                      <p className="request-meta">
-                        {follower.gameCount > 0 && `${follower.gameCount} ${follower.gameCount === 1 ? 'game' : 'games'}`}
-                        {follower.youFollowThem && <span className="follows-you-badge"> • You follow them</span>}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="request-actions">
-                    <button
-                      onClick={() => navigate(`/shared/${follower.followerShareId}`)}
-                      title="View Library"
-                      className="btn-view"
-                    >
-                      <FontAwesomeIcon icon={faEye} />
-                      View
-                    </button>
-                    {!follower.youFollowThem && (
-                      <button
-                        className="btn-accept"
-                        onClick={() => handleFollowFollower(follower)}
-                        disabled={processingAction === follower.followerUserId || !hasSharingEnabled}
-                        title={!hasSharingEnabled ? 'Enable sharing on your library first' : 'Follow back'}
-                        style={!hasSharingEnabled ? { opacity: 0.5, cursor: 'not-allowed' } : undefined}
-                      >
-                        <FontAwesomeIcon icon={faUserPlus} />
-                        Follow Back
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-          </div>
+      {!ready ? (
+        <p className="social-notice" role="status">
+          {state === 'loading' ? 'Refreshing friends…' : online ? 'Could not refresh friends. Try again.' : 'Offline · Read only.'}
+          {list && ' Showing a saved list that may be out of date.'}
+        </p>
+      ) : !shareId && (
+        <div className="social-notice">
+          <strong>Your library is private.</strong> Select Share library to follow people and compare collections.
+          You can hide your name and avatar.
+        </div>
+      )}
+
+      <div className="friends-tools">
+        <SegmentedControl
+          options={[
+            { value: 'following', label: 'Following', count: following?.length },
+            { value: 'followers', label: 'Followers', count: followers?.length },
+          ]}
+          value={tab}
+          onChange={value => { setTab(value); setQuery(''); }}
+          ariaLabel="Friends"
+        />
+        {list && list.length > 0 && (
+          <>
+            <label className="social-field">
+              Search {tab}
+              <input type="search" value={query} placeholder={tab === 'following' ? 'Nickname' : 'Display name'}
+                onChange={event => setQuery(event.target.value)} />
+            </label>
+            <label className="social-field">
+              Sort by
+              <select value={sort} onChange={event => {
+                const sortBy = event.target.value as SortOption;
+                setSort(sortBy);
+                if (ready) updatePreferences({ friends: { sortBy } });
+              }}>
+                <option value="added_desc">Newest first</option>
+                <option value="added_asc">Oldest first</option>
+                <option value="nickname_asc">Name A–Z</option>
+                <option value="nickname_desc">Name Z–A</option>
+                <option value="games_desc">Most games</option>
+                <option value="games_asc">Fewest games</option>
+              </select>
+            </label>
+          </>
         )}
       </div>
 
-      {showAddModal && (
-        <AddFriendModal
-          onClose={() => setShowAddModal(false)}
-          onAdd={fetchData}
-        />
+      {!results.length ? (
+        <div className="social-empty" role="status">
+          <FontAwesomeIcon icon={faUserGroup} />
+          {!list ? (
+            state === 'loading' ? 'Loading…' : <h2>No saved {tab} list. Connect to refresh it.</h2>
+          ) : list.length > 0 ? (
+            <>
+              <h2>No matches</h2>
+              <button className="social-button" onClick={() => setQuery('')}>Clear search</button>
+            </>
+          ) : tab === 'following' ? (
+            <>
+              <h2>Not following anyone yet</h2>
+              {ready && shareId && <p>Paste a friend’s share link in Follow user or follow them from their library.</p>}
+            </>
+          ) : (
+            <>
+              <h2>No followers yet</h2>
+              {ready && <p>Send your library link to a friend to get started.</p>}
+            </>
+          )}
+        </div>
+      ) : (
+        <ul className="friends-grid">
+          {results.map(person => {
+            const name = connectionName(person);
+            const friend = 'friendShareId' in person;
+            const target = friend ? person.friendShareId : person.followerShareId;
+            const available = target && person.profile;
+            const mutual = friend ? person.theyFollowYou : person.youFollowThem;
+            return (
+              <li className="friends-card" key={person.id}>
+                <div className="friends-person">
+                  <SocialAvatar name={name} src={online && available ? person.profile?.avatarUrl : undefined} />
+                  <div>
+                    <h2>{name}</h2>
+                    <p>{available ? `${person.gameCount} ${person.gameCount === 1 ? 'game' : 'games'}` : 'Library unavailable'}</p>
+                    {mutual && <strong>{friend ? 'Follows you' : 'You follow them'}</strong>}
+                  </div>
+                </div>
+                {ready && (available || friend) && (
+                  <div className="friends-controls">
+                    {available && (
+                      <>
+                        <Link className="social-button" to={`/shared/${target}`} aria-label={`View ${name}’s library`}>
+                          <FontAwesomeIcon icon={faBookOpen} /> View
+                        </Link>
+                        {shareId && shareId !== target && (
+                          <Link className="social-button friends-compare" to={`/compare/${shareId}/${target}`} aria-label={`Compare with ${name}`}>
+                            <FontAwesomeIcon icon={faArrowsLeftRight} /> Compare
+                          </Link>
+                        )}
+                      </>
+                    )}
+                    {friend ? (
+                      <>
+                        <button className="social-button" onClick={() => setDialog({ type: 'edit', friend: person })}
+                          aria-label={`Edit nickname for ${name}`} title="Edit nickname">
+                          <FontAwesomeIcon icon={faPenToSquare} /> <span>Edit</span>
+                        </button>
+                        <button className="social-button" onClick={() => setDialog({ type: 'remove', friend: person })}
+                          aria-label={`Unfollow ${name}`} title="Unfollow">
+                          <FontAwesomeIcon icon={faUserMinus} /> <span>Unfollow</span>
+                        </button>
+                      </>
+                    ) : shareId && !mutual && (
+                      <button className="social-button social-primary" disabled={!!pending}
+                        onClick={() => followBack(person)} aria-label={`Follow back ${name}`}>
+                        {pending === person.id ? 'Following…' : 'Follow back'}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
+        </ul>
       )}
 
-      {editingFriend && (
-        <EditNicknameModal
-          friendId={editingFriend.id}
-          currentNickname={editingFriend.nickname}
-          onClose={() => setEditingFriend(null)}
-          onUpdate={fetchData}
-        />
+      {online && dialog?.type === 'share' && <ShareLibraryModal userId={userId} onClose={close} />}
+      {ready && shareId && dialog?.type === 'add' && <AddFriendModal onClose={close} onAdd={saved} />}
+      {ready && dialog?.type === 'edit' && (
+        <EditNicknameModal friendId={dialog.friend.id} currentNickname={dialog.friend.nickname} onClose={close} onUpdate={saved} />
       )}
-
-      {removingFriend && (
-        <RemoveFriendModal
-          friendId={removingFriend.id}
-          friendNickname={removingFriend.nickname}
-          onClose={() => setRemovingFriend(null)}
-          onRemove={fetchData}
-        />
-      )}
-
-      {showShareModal && user && (
-        <ShareLibraryModal
-          userId={user.id}
-          onClose={() => setShowShareModal(false)}
-          onSharingEnabled={handleSharingEnabled}
-        />
+      {ready && dialog?.type === 'remove' && (
+        <RemoveFriendModal friendId={dialog.friend.id} friendNickname={dialog.friend.nickname} onClose={close} onRemove={saved} />
       )}
     </div>
   );

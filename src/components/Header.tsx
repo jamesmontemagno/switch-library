@@ -1,11 +1,12 @@
 import { useState, useEffect } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
-import { useIsAdmin } from '../hooks/useIsAdmin';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { getShareProfile } from '../services/database';
 import { ShareLibraryModal } from './ShareLibraryModal';
+import { BottomNavigation } from './BottomNavigation';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { faMagnifyingGlass, faBookOpen, faUserGroup, faUser, faLink, faChartLine, faCalendarDays } from '@fortawesome/free-solid-svg-icons';
+import { faGear, faShareNodes } from '@fortawesome/free-solid-svg-icons';
 import type { ShareProfile } from '../types';
 import './Header.css';
 
@@ -32,47 +33,34 @@ async function getGravatarUrl(email: string | undefined): Promise<string> {
 
 export function Header() {
   const { user, isAuthenticated, isLoading } = useAuth();
-  const { isAdmin } = useIsAdmin();
-  const location = useLocation();
-  const navigate = useNavigate();
+  const online = useOnlineStatus();
   const [avatarError, setAvatarError] = useState(false);
   const [shareProfile, setShareProfile] = useState<ShareProfile | null>(null);
   const [showShareModal, setShowShareModal] = useState(false);
 
-  const isActive = (path: string) => location.pathname === path;
-
   // Load share profile when authenticated
   useEffect(() => {
+    let active = true;
     const loadShareProfile = async () => {
-      if (user) {
+      if (user && online) {
         try {
           const profile = await getShareProfile(user.id);
-          setShareProfile(profile);
+          if (active) setShareProfile(profile);
         } catch (error) {
           console.error('Failed to load share profile:', error);
         }
       } else {
         setShareProfile(null);
+        setShowShareModal(false);
       }
     };
     loadShareProfile();
-  }, [user]);
-
-  const handleAuthClick = () => {
-    navigate('/auth');
-  };
-
-  const handleSettingsClick = () => {
-    navigate('/settings');
-  };
-
-  const handleShareClick = () => {
-    setShowShareModal(true);
-  };
+    return () => { active = false; };
+  }, [user, online]);
 
   const handleSharingEnabled = async () => {
     // Refresh share profile after enabling
-    if (user) {
+    if (user && online) {
       try {
         const updatedProfile = await getShareProfile(user.id);
         setShareProfile(updatedProfile);
@@ -87,69 +75,42 @@ export function Header() {
   const showPersonIcon = !avatarUrl || avatarError;
 
   return (
-    <header className="header">
+    <header className="site-header">
       <div className="header-content">
-        <Link to="/" className="logo">
-          <img src={`${import.meta.env.BASE_URL}android-chrome-192x192.png`} alt="Switch" className="logo-icon" />
-          <span className="logo-text">My Switch Library</span>
+        <Link to="/" className="site-logo">
+          <img src={`${import.meta.env.BASE_URL}android-chrome-192x192.png`} alt="" width="44" height="44" />
+          <span>My Switch Library</span>
         </Link>
 
-        <nav className="nav" aria-label="Main navigation">
-          {isAuthenticated && (
-            <>
-              <Link to="/search" className={`nav-link nav-link-icon ${isActive('/search') ? 'active' : ''}`} aria-label="Search">
-                <FontAwesomeIcon icon={faMagnifyingGlass} />
-              </Link>
-              <Link to="/library" className={`nav-link ${isActive('/library') ? 'active' : ''}`}>
-                <FontAwesomeIcon icon={faBookOpen} />
-                <span>Library</span>
-              </Link>
-              <Link to="/friends" className={`nav-link ${isActive('/friends') ? 'active' : ''}`}>
-                <FontAwesomeIcon icon={faUserGroup} />
-                <span>Following</span>
-              </Link>
-              <Link to="/calendar" className={`nav-link ${isActive('/calendar') ? 'active' : ''}`}>
-                <FontAwesomeIcon icon={faCalendarDays} />
-                <span>Upcoming</span>
-              </Link>
-              {isAdmin && (
-                <Link to="/admin" className={`nav-link ${isActive('/admin') ? 'active' : ''}`}>
-                  <FontAwesomeIcon icon={faChartLine} />
-                  <span>Admin</span>
-                </Link>
-              )}
-              <button 
-                onClick={handleShareClick} 
-                className={`nav-link nav-link-button ${shareProfile?.enabled ? 'share-active' : ''}`}
-                aria-label="Share library"
-                title={shareProfile?.enabled ? 'Sharing enabled' : 'Share your library'}
-              >
-                <FontAwesomeIcon icon={faLink} />
-                <span className="nav-link-text">Share</span>
-              </button>
-            </>
-          )}
-        </nav>
+        {isAuthenticated && <BottomNavigation />}
 
         <div className="auth-section">
+          {isAuthenticated && online && (
+            <button
+              onClick={() => setShowShareModal(true)}
+              className="header-share"
+              aria-label="Share library"
+              title={shareProfile?.enabled ? 'Sharing enabled' : 'Share your library'}
+            >
+              <FontAwesomeIcon icon={faShareNodes} />
+              <span>Share</span>
+            </button>
+          )}
           {isLoading ? (
             <span className="auth-loading">Loading...</span>
           ) : isAuthenticated && user ? (
-            <button onClick={handleSettingsClick} className="user-avatar-button" aria-label="Settings">
+            <Link to="/settings" className="header-profile" aria-label="Settings" title="Settings">
               {showPersonIcon ? (
-                <span className="user-avatar user-avatar-icon" aria-hidden="true">
-                  <FontAwesomeIcon icon={faUser} />
-                </span>
+                <FontAwesomeIcon icon={faGear} />
               ) : (
                 <img 
                   src={avatarUrl} 
-                  alt="Settings" 
-                  className="user-avatar"
+                  alt=""
                   onError={async (e) => {
-                    // Try Gravatar first
+                    const avatar = e.currentTarget;
                     const gravatarUrl = await getGravatarUrl(user.email);
-                    if (gravatarUrl && e.currentTarget.src !== gravatarUrl) {
-                      e.currentTarget.src = gravatarUrl;
+                    if (online && gravatarUrl && avatar.src !== gravatarUrl) {
+                      avatar.src = gravatarUrl;
                     } else {
                       // If Gravatar also fails, show the person icon
                       setAvatarError(true);
@@ -157,17 +118,17 @@ export function Header() {
                   }}
                 />
               )}
-            </button>
-          ) : (
-            <button onClick={handleAuthClick} className="btn btn-primary">
+            </Link>
+          ) : online && (
+            <Link to="/auth" className="btn btn-primary">
               Sign In
-            </button>
+            </Link>
           )}
         </div>
       </div>
 
       {/* Share Library Modal */}
-      {showShareModal && user && (
+      {online && showShareModal && user && (
         <ShareLibraryModal 
           userId={user.id} 
           onClose={() => setShowShareModal(false)}

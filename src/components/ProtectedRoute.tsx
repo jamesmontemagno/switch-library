@@ -12,10 +12,7 @@ export function ProtectedRoute({ children }: ProtectedRouteProps) {
 
   if (isLoading) {
     return (
-      <div className="loading-container">
-        <div className="loading-spinner" aria-label="Loading" />
-        <p>Loading...</p>
-      </div>
+      <p role="status" className="loading-container">Checking your session…</p>
     );
   }
 
@@ -24,5 +21,5 @@ export function ProtectedRoute({ children }: ProtectedRouteProps) {
     return <Navigate to="/" state={{ from: location }} replace />;
   }
 
-  return <>{children}</>;
+  return children;
 }

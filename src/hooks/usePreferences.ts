@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useSyncExternalStore } from 'react';
 import type { Platform } from '../types';
 
 type SortOption = 'title_asc' | 'title_desc' | 'added_newest' | 'added_oldest' | 'purchase_newest' | 'purchase_oldest' | 'platform' | 'format' | 'completed_first' | 'not_completed_first';
@@ -60,57 +60,41 @@ const DEFAULT_PREFERENCES: UserPreferences = {
   },
 };
 
+function loadPreferences(): UserPreferences {
+  try {
+    const stored = localStorage.getItem(STORAGE_KEY);
+    if (stored) return { ...DEFAULT_PREFERENCES, ...JSON.parse(stored) };
+  } catch (error) {
+    console.error('Failed to load preferences:', error);
+  }
+  return DEFAULT_PREFERENCES;
+}
+
+let current = loadPreferences();
+const listeners = new Set<() => void>();
+
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function updatePreferences(updates: Partial<UserPreferences>) {
+  current = { ...current, ...updates };
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(current));
+  } catch (error) {
+    console.error('Failed to save preferences:', error);
+  }
+  listeners.forEach(listener => listener());
+}
+
 export function usePreferences() {
-  const [preferences, setPreferences] = useState<UserPreferences>(() => {
-    try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      if (stored) {
-        return { ...DEFAULT_PREFERENCES, ...JSON.parse(stored) };
-      }
-    } catch (error) {
-      console.error('Failed to load preferences:', error);
-    }
-    return DEFAULT_PREFERENCES;
-  });
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(preferences));
-    } catch (error) {
-      console.error('Failed to save preferences:', error);
-    }
-  }, [preferences]);
-
-  // Apply theme to document root
-  useEffect(() => {
-    const root = document.documentElement;
-    const theme = preferences.theme;
-    
-    if (theme === 'system') {
-      const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-      root.setAttribute('data-theme', prefersDark ? 'dark' : 'light');
-    } else {
-      root.setAttribute('data-theme', theme);
-    }
-  }, [preferences.theme]);
-
-  const updatePreferences = (updates: Partial<UserPreferences>) => {
-    setPreferences(prev => ({ ...prev, ...updates }));
-  };
-
-  const setTheme = (theme: Theme) => {
-    setPreferences(prev => ({ ...prev, theme }));
-  };
-
-  const resetPreferences = () => {
-    setPreferences(DEFAULT_PREFERENCES);
-  };
-
+  const preferences = useSyncExternalStore(subscribe, () => current);
   return {
     preferences,
     theme: preferences.theme,
     updatePreferences,
-    setTheme,
-    resetPreferences,
+    setTheme: (theme: Theme) => updatePreferences({ theme }),
+    resetPreferences: () => updatePreferences(DEFAULT_PREFERENCES),
   };
 }

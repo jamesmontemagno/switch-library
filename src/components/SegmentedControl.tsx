@@ -76,20 +76,37 @@ export function SegmentedControl<T extends string = string>({
   return (
     <div
       className={`segmented-control segmented-control--${variant} segmented-control--${size} ${fullWidth ? 'segmented-control--full-width' : ''}`}
-      role="tablist"
+      role="radiogroup"
       aria-label={ariaLabel}
+      onKeyDown={event => {
+        const index = options.findIndex(option => option.value === value);
+        const next = {
+          ArrowRight: (index + 1) % options.length,
+          ArrowDown: (index + 1) % options.length,
+          ArrowLeft: (index + options.length - 1) % options.length,
+          ArrowUp: (index + options.length - 1) % options.length,
+          Home: 0,
+          End: options.length - 1,
+        }[event.key];
+        if (next === undefined) return;
+        event.preventDefault();
+        event.currentTarget.querySelectorAll('button')[next]?.focus();
+        onChange(options[next].value);
+      }}
     >
-      {options.map((option) => (
+      {options.map((option, index) => (
         <button
           key={option.value}
-          role="tab"
-          aria-selected={value === option.value}
+          type="button"
+          role="radio"
+          aria-checked={value === option.value}
+          tabIndex={value === option.value || (index === 0 && !options.some(o => o.value === value)) ? 0 : -1}
           className={`segmented-control__button ${value === option.value ? 'segmented-control__button--active' : ''}`}
           onClick={() => onChange(option.value)}
           title={iconOnly ? option.label : undefined}
           aria-label={iconOnly ? option.label : undefined}
         >
-          {option.icon && <span className="segmented-control__icon">{option.icon}</span>}
+          {option.icon && <span className="segmented-control__icon" aria-hidden="true">{option.icon}</span>}
           {!iconOnly && (
             <span className="segmented-control__label">
               {option.label}

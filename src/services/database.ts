@@ -1,6 +1,7 @@
 import { supabase, isSupabaseConfigured } from './supabase';
 import type { GameEntry, ShareProfile, FriendEntry, FriendWithDetails, FollowerEntry, TrendingGameAggregate, TrendingGame, TrendingResponse } from '../types';
 import { logger } from './logger';
+import { cacheLibraryData, getOfflineCacheSession, loadCachedLibraryData } from './offlineCache';
 
 const LOCAL_STORAGE_KEY = 'switch-library-games';
 const FRIENDS_STORAGE_KEY = 'switch-library-friends';
@@ -8,58 +9,48 @@ const FRIENDS_STORAGE_KEY = 'switch-library-friends';
 // Check if we should use Supabase or localStorage
 const useSupabase = isSupabaseConfigured();
 
-// Local storage fallback functions
-function loadGamesFromLocalStorage(userId: string): GameEntry[] {
-  try {
-    const stored = localStorage.getItem(LOCAL_STORAGE_KEY);
-    if (stored) {
-      const allGames = JSON.parse(stored) as GameEntry[];
-      return allGames.filter(game => game.userId === userId);
-    }
-  } catch (error) {
-    console.error('Failed to load games from localStorage:', error);
-  }
-  return [];
+function writableSession(userId: string) {
+  const session = getOfflineCacheSession();
+  return session?.userId === userId && navigator.onLine !== false ? session : null;
 }
 
-function saveGamesToLocalStorage(games: GameEntry[]): void {
-  try {
-    const stored = localStorage.getItem(LOCAL_STORAGE_KEY);
-    const allGames = stored ? JSON.parse(stored) as GameEntry[] : [];
-    const otherUsersGames = allGames.filter(g => !games.some(ng => ng.userId === g.userId));
-    localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify([...otherUsersGames, ...games]));
-  } catch (error) {
-    console.error('Failed to save games to localStorage:', error);
-  }
+function readLocalGames(): GameEntry[] {
+  const stored = localStorage.getItem(LOCAL_STORAGE_KEY);
+  return stored ? JSON.parse(stored) : [];
 }
 
-function deleteGameFromLocalStorage(gameId: string): void {
-  try {
-    const stored = localStorage.getItem(LOCAL_STORAGE_KEY);
-    if (stored) {
-      const allGames = JSON.parse(stored) as GameEntry[];
-      const filtered = allGames.filter(g => g.id !== gameId);
-      localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(filtered));
-    }
-  } catch (error) {
-    console.error('Failed to delete game from localStorage:', error);
-  }
+function writeLocalGames(userId: string, games: GameEntry[]): void {
+  localStorage.setItem(LOCAL_STORAGE_KEY, JSON.stringify(games));
+  cacheLibraryData(userId, games.filter(game => game.userId === userId));
+}
+
+function upsertGame(games: GameEntry[], game: GameEntry): GameEntry[] {
+  const index = games.findIndex(g => g.userId === game.userId && g.id === game.id);
+  if (index < 0) return [game, ...games];
+  return games.map((existing, i) => i === index ? game : existing);
 }
 
 // Supabase functions
 async function loadGamesFromSupabase(userId: string): Promise<GameEntry[]> {
-  const { data, error } = await supabase
-    .from('games')
-    .select('*')
-    .eq('user_id', userId)
-    .order('created_at', { ascending: false });
+  // Supabase caps rows per response. Never cache a partial shelf as a complete collection.
+  const games: GameEntry[] = [];
+  const pageSize = 1000;
+  let total: number;
+  do {
+    const { data, error, count } = await supabase
+      .from('games')
+      .select('*', { count: 'exact' })
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .order('id')
+      .range(games.length, games.length + pageSize - 1);
 
-  if (error) {
-    console.error('Failed to load games from Supabase:', error);
-    return [];
-  }
-
-  return ((data as Record<string, unknown>[] | null) || []).map(mapSupabaseGameToEntry);
+    if (error || !Array.isArray(data)) throw error ?? new Error('Missing library response');
+    games.push(...data.map(mapSupabaseGameToEntry));
+    total = count ?? games.length;
+    if (!data.length && games.length < total) throw new Error('Incomplete library response');
+  } while (games.length < total);
+  return games;
 }
 
 async function saveGameToSupabase(game: GameEntry): Promise<GameEntry | null> {
@@ -71,18 +62,15 @@ async function saveGameToSupabase(game: GameEntry): Promise<GameEntry | null> {
     .select()
     .single();
 
-  if (error) {
-    console.error('Failed to save game to Supabase:', error);
-    return null;
-  }
-
+  if (error || !data) return null;
   return mapSupabaseGameToEntry(data);
 }
 
-async function deleteGameFromSupabase(gameId: string): Promise<boolean> {
+async function deleteGameFromSupabase(gameId: string, userId: string): Promise<boolean> {
   const { error } = await supabase
     .from('games')
     .delete()
+    .eq('user_id', userId)
     .eq('id', gameId);
 
   if (error) {
@@ -124,85 +112,122 @@ function mapEntryToSupabaseGame(entry: GameEntry): Record<string, unknown> {
     platform: entry.platform,
     format: entry.format,
     status: entry.status,
-    condition: entry.condition,
-    notes: entry.notes,
+    // Undefined fields are omitted from an upsert, so explicitly clear emptied inputs.
+    condition: entry.condition ?? null,
+    notes: entry.notes ?? null,
     thegamesdb_id: entry.thegamesdbId,
     cover_url: entry.coverUrl,
-    purchase_date: entry.purchaseDate,
+    purchase_date: entry.purchaseDate ?? null,
     completed: entry.completed,
-    completed_date: entry.completedDate,
+    completed_date: entry.completedDate ?? null,
     favorite: entry.isFavorite,
     created_at: entry.createdAt,
     updated_at: entry.updatedAt,
   };
 }
 
-// Exported database service functions
-export async function loadGames(userId: string): Promise<GameEntry[]> {
+interface LibraryLoad {
+  games: GameEntry[];
+  source: 'fresh' | 'cache' | 'missing';
+}
+
+// An older read must not replace a newer snapshot or a confirmed mutation.
+let nextLibraryRequest = 0;
+let lastLibraryWrite = 0;
+
+export async function loadGamesWithStatus(userId: string): Promise<LibraryLoad> {
   logger.database('loadGames', 'games', { userId, mode: useSupabase ? 'supabase' : 'localStorage' });
-  if (useSupabase) {
-    const games = await loadGamesFromSupabase(userId);
-    logger.info('Games loaded from Supabase', { count: games.length, userId });
-    return games;
+  const session = getOfflineCacheSession();
+  const missing: LibraryLoad = { games: [], source: 'missing' };
+  if (!session || session.userId !== userId) return missing;
+
+  try {
+    if (navigator.onLine !== false) {
+      const request = ++nextLibraryRequest;
+      const games = useSupabase
+        ? await loadGamesFromSupabase(userId)
+        : readLocalGames().filter(game => game.userId === userId);
+      if (session !== getOfflineCacheSession()) return missing;
+      if (request > lastLibraryWrite && games.every(game => game.userId === userId)) {
+        lastLibraryWrite = request;
+        cacheLibraryData(userId, games);
+        return { games, source: 'fresh' };
+      }
+    } else if (!useSupabase) {
+      const games = readLocalGames().filter(game => game.userId === userId);
+      if (games.length) return { games, source: 'cache' };
+    }
+  } catch (error) {
+    logger.error('Failed to load library', error);
   }
-  const games = loadGamesFromLocalStorage(userId);
-  logger.info('Games loaded from localStorage', { count: games.length, userId });
-  return games;
+  if (session !== getOfflineCacheSession()) return missing;
+  const cached = loadCachedLibraryData(userId);
+  return cached ? { games: cached, source: 'cache' } : missing;
+}
+
+export async function loadGames(userId: string): Promise<GameEntry[]> {
+  return (await loadGamesWithStatus(userId)).games;
 }
 
 export async function saveGame(game: GameEntry, allGames?: GameEntry[], isNewGame?: boolean): Promise<GameEntry | null> {
   logger.database('saveGame', 'games', { gameId: game.id, title: game.title, mode: useSupabase ? 'supabase' : 'localStorage' });
-  
-  if (useSupabase) {
-    const result = await saveGameToSupabase(game);
-    if (result) {
-      logger.info('Game saved to Supabase', { gameId: result.id, title: result.title });
-      // Record game addition for trending (fire-and-forget) - only for new games
-      if (isNewGame && game.thegamesdbId) {
-        recordGameAddition(game.thegamesdbId).catch(() => {});
-      }
-    } else {
-      logger.error('Failed to save game to Supabase', undefined, { gameId: game.id, title: game.title });
+  const session = writableSession(game.userId);
+  if (!session) return null;
+
+  try {
+    if (!useSupabase) {
+      // The caller's list may be absent, stale or contain other optimistic changes.
+      writeLocalGames(game.userId, upsertGame(readLocalGames(), game));
+      return game;
     }
-    return result;
-  }
-  
-  // For localStorage, we need all games to save
-  if (allGames) {
-    const existing = allGames.find(g => g.id === game.id);
-    const updatedGames = existing
-      ? allGames.map(g => g.id === game.id ? game : g)
-      : [...allGames, game];
-    saveGamesToLocalStorage(updatedGames.filter(g => g.userId === game.userId));
-    logger.info('Game saved to localStorage', { gameId: game.id, title: game.title, isUpdate: !!existing });
-    // Record game addition for trending (fire-and-forget) - only for new games
-    if (!existing && game.thegamesdbId) {
+
+    const saved = await saveGameToSupabase(game);
+    if (!saved || saved.userId !== game.userId || session !== getOfflineCacheSession()) return null;
+
+    lastLibraryWrite = ++nextLibraryRequest;
+    const games = loadCachedLibraryData(game.userId) ?? allGames?.filter(g => g.userId === game.userId) ?? [];
+    cacheLibraryData(game.userId, upsertGame(games, saved));
+    if (isNewGame && game.thegamesdbId) {
       recordGameAddition(game.thegamesdbId).catch(() => {});
     }
+    return saved;
+  } catch (error) {
+    logger.error('Failed to save game', error);
+    return null;
   }
-  return game;
 }
 
-export async function deleteGame(gameId: string): Promise<boolean> {
+export async function deleteGame(gameId: string, userId = getOfflineCacheSession()?.userId): Promise<boolean> {
   logger.database('deleteGame', 'games', { gameId, mode: useSupabase ? 'supabase' : 'localStorage' });
-  
-  if (useSupabase) {
-    const success = await deleteGameFromSupabase(gameId);
-    if (success) {
-      logger.info('Game deleted from Supabase', { gameId });
-    } else {
-      logger.error('Failed to delete game from Supabase', undefined, { gameId });
+  if (!userId) return false;
+  const session = writableSession(userId);
+  if (!session) return false;
+
+  try {
+    if (!useSupabase) {
+      writeLocalGames(userId, readLocalGames().filter(g => g.userId !== userId || g.id !== gameId));
+      return true;
     }
-    return success;
+
+    const success = await deleteGameFromSupabase(gameId, userId);
+    if (!success || session !== getOfflineCacheSession()) return false;
+    lastLibraryWrite = ++nextLibraryRequest;
+    const games = loadCachedLibraryData(userId);
+    if (games) cacheLibraryData(userId, games.filter(g => g.id !== gameId));
+    return true;
+  } catch (error) {
+    logger.error('Failed to delete game', error);
+    return false;
   }
-  
-  deleteGameFromLocalStorage(gameId);
-  logger.info('Game deleted from localStorage', { gameId });
-  return true;
 }
 
 // Share Profile Functions
 const SHARE_STORAGE_KEY = 'switch-library-share-profile';
+
+// Snapshot refreshes need to distinguish a failed read from a genuine empty list.
+interface ReadOptions {
+  throwOnError?: boolean;
+}
 
 function mapSupabaseShareToProfile(row: Record<string, unknown>): ShareProfile {
   return {
@@ -216,7 +241,7 @@ function mapSupabaseShareToProfile(row: Record<string, unknown>): ShareProfile {
   };
 }
 
-export async function getShareProfile(userId: string): Promise<ShareProfile | null> {
+export async function getShareProfile(userId: string, options?: ReadOptions): Promise<ShareProfile | null> {
   if (useSupabase) {
     const { data, error } = await supabase
       .from('share_profiles')
@@ -224,6 +249,7 @@ export async function getShareProfile(userId: string): Promise<ShareProfile | nu
       .eq('user_id', userId)
       .maybeSingle();
 
+    if (options?.throwOnError && error) throw error;
     if (error || !data) {
       return null;
     }
@@ -239,16 +265,26 @@ export async function getShareProfile(userId: string): Promise<ShareProfile | nu
       return profiles.find(p => p.userId === userId) || null;
     }
   } catch (error) {
+    if (options?.throwOnError) throw error;
     console.error('Failed to get share profile from localStorage:', error);
   }
   return null;
 }
 
 export async function enableSharing(userId: string): Promise<ShareProfile | null> {
+  const session = writableSession(userId);
+  if (!session) return null;
   if (useSupabase) {
     // Try to update existing profile first
-    const existing = await getShareProfile(userId);
-    
+    let existing: ShareProfile | null;
+    try {
+      existing = await getShareProfile(userId, { throwOnError: true });
+    } catch (error) {
+      logger.error('Failed to check sharing status', error);
+      return null;
+    }
+    if (session !== writableSession(userId)) return null;
+
     if (existing) {
       const { data, error } = await supabase
         .from('share_profiles')
@@ -309,6 +345,7 @@ export async function enableSharing(userId: string): Promise<ShareProfile | null
 }
 
 export async function disableSharing(userId: string): Promise<boolean> {
+  if (!writableSession(userId)) return false;
   if (useSupabase) {
     const { error } = await supabase
       .from('share_profiles')
@@ -342,6 +379,8 @@ export async function disableSharing(userId: string): Promise<boolean> {
 }
 
 export async function regenerateShareId(userId: string): Promise<ShareProfile | null> {
+  const session = writableSession(userId);
+  if (!session) return null;
   if (useSupabase) {
     // Delete existing and create new
     await supabase
@@ -349,6 +388,7 @@ export async function regenerateShareId(userId: string): Promise<ShareProfile | 
       .delete()
       .eq('user_id', userId);
 
+    if (session !== writableSession(userId)) return null;
     const { data, error } = await supabase
       .from('share_profiles')
       .insert({ user_id: userId, enabled: true })
@@ -386,7 +426,7 @@ export async function regenerateShareId(userId: string): Promise<ShareProfile | 
 }
 
 // Public functions for viewing shared libraries
-export async function getSharedProfileByShareId(shareId: string): Promise<ShareProfile | null> {
+export async function getSharedProfileByShareId(shareId: string, options?: ReadOptions): Promise<ShareProfile | null> {
   if (useSupabase) {
     const { data, error } = await supabase
       .from('share_profiles')
@@ -395,6 +435,7 @@ export async function getSharedProfileByShareId(shareId: string): Promise<ShareP
       .eq('enabled', true)
       .maybeSingle();
 
+    if (options?.throwOnError && error) throw error;
     if (error || !data) {
       return null;
     }
@@ -409,39 +450,31 @@ export async function getSharedProfileByShareId(shareId: string): Promise<ShareP
       return profiles.find(p => p.shareId === shareId && p.enabled) || null;
     }
   } catch (error) {
+    if (options?.throwOnError) throw error;
     console.error('Failed to get shared profile from localStorage:', error);
   }
   return null;
 }
 
-export async function loadSharedGames(shareId: string): Promise<GameEntry[]> {
+export async function loadSharedGames(shareId: string, options?: ReadOptions): Promise<GameEntry[]> {
   // First get the share profile to find the user ID
-  const shareProfile = await getSharedProfileByShareId(shareId);
+  const shareProfile = await getSharedProfileByShareId(shareId, options);
   if (!shareProfile) {
     return [];
   }
 
-  if (useSupabase) {
-    const { data, error } = await supabase
-      .from('games')
-      .select('*')
-      .eq('user_id', shareProfile.userId)
-      .order('created_at', { ascending: false });
-
-    if (error) {
-      console.error('Failed to load shared games:', error);
-      return [];
-    }
-
-    return ((data as Record<string, unknown>[] | null) || []).map(mapSupabaseGameToEntry);
+  try {
+    if (useSupabase) return await loadGamesFromSupabase(shareProfile.userId);
+    return readLocalGames().filter(game => game.userId === shareProfile.userId);
+  } catch (error) {
+    if (options?.throwOnError) throw error;
+    logger.error('Failed to load shared games', error);
+    return [];
   }
-
-  // localStorage fallback
-  return loadGamesFromLocalStorage(shareProfile.userId);
 }
 
-export async function getSharedUserProfile(shareId: string): Promise<{ displayName: string; avatarUrl: string } | null> {
-  const shareProfile = await getSharedProfileByShareId(shareId);
+export async function getSharedUserProfile(shareId: string, options?: ReadOptions): Promise<{ displayName: string; avatarUrl: string } | null> {
+  const shareProfile = await getSharedProfileByShareId(shareId, options);
   if (!shareProfile) {
     return null;
   }
@@ -453,6 +486,7 @@ export async function getSharedUserProfile(shareId: string): Promise<{ displayNa
       .eq('id', shareProfile.userId)
       .maybeSingle();
 
+    if (options?.throwOnError && error) throw error;
     if (error || !data) {
       return null;
     }
@@ -481,6 +515,7 @@ export async function updateSharePrivacy(
   userId: string, 
   settings: { showDisplayName?: boolean; showAvatar?: boolean }
 ): Promise<ShareProfile | null> {
+  if (!writableSession(userId)) return null;
   if (useSupabase) {
     const updateData: Record<string, boolean> = {};
     if (settings.showDisplayName !== undefined) {
@@ -529,6 +564,7 @@ export async function updateSharePrivacy(
 
 // Update user display name
 export async function updateDisplayName(userId: string, displayName: string): Promise<boolean> {
+  if (!writableSession(userId)) return false;
   if (useSupabase) {
     const { error } = await supabase
       .from('profiles')
@@ -547,7 +583,7 @@ export async function updateDisplayName(userId: string, displayName: string): Pr
 }
 
 // Get user profile info
-export async function getUserProfile(userId: string): Promise<{ displayName: string; avatarUrl: string } | null> {
+export async function getUserProfile(userId: string, options?: ReadOptions): Promise<{ displayName: string; avatarUrl: string } | null> {
   if (useSupabase) {
     const { data, error } = await supabase
       .from('profiles')
@@ -555,6 +591,7 @@ export async function getUserProfile(userId: string): Promise<{ displayName: str
       .eq('id', userId)
       .maybeSingle();
 
+    if (options?.throwOnError && error) throw error;
     if (error || !data) {
       return null;
     }
@@ -610,7 +647,7 @@ function mapSupabaseFriendToEntry(row: Record<string, unknown>): FriendEntry {
 }
 
 // Load follows from localStorage
-function loadFriendsFromLocalStorage(userId: string): FriendEntry[] {
+function loadFriendsFromLocalStorage(userId: string, options?: ReadOptions): FriendEntry[] {
   try {
     const stored = localStorage.getItem(FRIENDS_STORAGE_KEY);
     if (stored) {
@@ -620,6 +657,7 @@ function loadFriendsFromLocalStorage(userId: string): FriendEntry[] {
         .filter(friend => friend.userId === userId);
     }
   } catch (error) {
+    if (options?.throwOnError) throw error;
     console.error('Failed to load friends from localStorage:', error);
   }
   return [];
@@ -638,12 +676,12 @@ function saveFriendsToLocalStorage(friends: FriendEntry[]): void {
 }
 
 // Delete follow from localStorage
-function deleteFriendFromLocalStorage(friendId: string): void {
+function deleteFriendFromLocalStorage(userId: string, friendId: string): void {
   try {
     const stored = localStorage.getItem(FRIENDS_STORAGE_KEY);
     if (stored) {
       const allFriends = JSON.parse(stored) as FriendEntry[];
-      const filtered = allFriends.filter(f => f.id !== friendId);
+      const filtered = allFriends.filter(f => f.userId !== userId || f.id !== friendId);
       localStorage.setItem(FRIENDS_STORAGE_KEY, JSON.stringify(filtered));
     }
   } catch (error) {
@@ -676,9 +714,12 @@ export async function isFollowing(userId: string, shareId: string): Promise<bool
 // Follow a user (instant, no approval needed)
 export async function followUser(userId: string, shareId: string, nickname?: string): Promise<FriendEntry | null> {
   logger.database('followUser', 'friend_lists', { userId, shareId, nickname });
+  const session = writableSession(userId);
+  if (!session) return null;
   
   // Check if the user has sharing enabled - they must share to follow others
   const userShareProfile = await getShareProfile(userId);
+  if (session !== writableSession(userId)) return null;
   if (!userShareProfile || !userShareProfile.enabled) {
     logger.warn('User must enable sharing to follow others', { userId, hasProfile: !!userShareProfile, enabled: userShareProfile?.enabled });
     throw new Error('You must enable sharing on your library before you can follow others. Go to Library > Settings to enable sharing.');
@@ -686,6 +727,7 @@ export async function followUser(userId: string, shareId: string, nickname?: str
   
   // Check if already following
   const alreadyFollowing = await isFollowing(userId, shareId);
+  if (session !== writableSession(userId)) return null;
   if (alreadyFollowing) {
     logger.warn('Already following this user', { userId, shareId });
     return null;
@@ -695,6 +737,7 @@ export async function followUser(userId: string, shareId: string, nickname?: str
   let finalNickname = nickname;
   if (!finalNickname) {
     const profile = await getSharedUserProfile(shareId);
+    if (session !== writableSession(userId)) return null;
     if (profile) {
       finalNickname = profile.displayName;
     }
@@ -759,6 +802,7 @@ export async function followUser(userId: string, shareId: string, nickname?: str
 
 // Unfollow a user
 export async function unfollowUser(userId: string, followId: string): Promise<boolean> {
+  if (!writableSession(userId)) return false;
   if (useSupabase) {
     const { error } = await supabase
       .from('friend_lists')
@@ -774,12 +818,13 @@ export async function unfollowUser(userId: string, followId: string): Promise<bo
   }
 
   // localStorage fallback
-  deleteFriendFromLocalStorage(followId);
+  deleteFriendFromLocalStorage(userId, followId);
   return true;
 }
 
 // Update follow nickname
 export async function updateFollowNickname(userId: string, followId: string, newNickname: string): Promise<boolean> {
+  if (!writableSession(userId)) return false;
   const trimmedNickname = newNickname.trim().substring(0, 50);
 
   if (!trimmedNickname) {
@@ -821,7 +866,7 @@ export async function updateFollowNickname(userId: string, followId: string, new
 }
 
 // Get people you're following with enriched details
-export async function getFollowing(userId: string): Promise<FriendWithDetails[]> {
+export async function getFollowing(userId: string, options?: ReadOptions): Promise<FriendWithDetails[]> {
   let followEntries: FriendEntry[] = [];
 
   if (useSupabase) {
@@ -832,34 +877,35 @@ export async function getFollowing(userId: string): Promise<FriendWithDetails[]>
       .order('added_at', { ascending: false });
 
     if (error || !data) {
+      if (options?.throwOnError) throw error ?? new Error('Missing following list');
       console.error('Failed to load following from Supabase:', error);
       return [];
     }
 
     followEntries = ((data as Record<string, unknown>[] | null) || []).map(mapSupabaseFriendToEntry);
   } else {
-    followEntries = loadFriendsFromLocalStorage(userId);
+    followEntries = loadFriendsFromLocalStorage(userId, options);
   }
 
   // Get my share profile to check if they follow me back
-  const myShareProfile = await getShareProfile(userId);
+  const myShareProfile = await getShareProfile(userId, options);
 
   // Enrich with profile data and game counts
   const enrichedFollows = await Promise.all(
     followEntries.map(async (follow) => {
       const [profile, games] = await Promise.all([
-        getSharedUserProfile(follow.friendShareId),
-        loadSharedGames(follow.friendShareId),
+        getSharedUserProfile(follow.friendShareId, options),
+        loadSharedGames(follow.friendShareId, options),
       ]);
 
       // Check if they follow me back
       let theyFollowYou = false;
       if (myShareProfile) {
         // Get the user ID of who I'm following
-        const theirShareProfile = await getSharedProfileByShareId(follow.friendShareId);
+        const theirShareProfile = await getSharedProfileByShareId(follow.friendShareId, options);
         if (theirShareProfile) {
           // Check if they have an entry following my share ID
-          theyFollowYou = await isFollowingShareId(theirShareProfile.userId, myShareProfile.shareId);
+          theyFollowYou = await isFollowingShareId(theirShareProfile.userId, myShareProfile.shareId, options);
         }
       }
 
@@ -876,7 +922,7 @@ export async function getFollowing(userId: string): Promise<FriendWithDetails[]>
 }
 
 // Helper: Check if a user is following a specific share ID
-async function isFollowingShareId(userId: string, shareId: string): Promise<boolean> {
+async function isFollowingShareId(userId: string, shareId: string, options?: ReadOptions): Promise<boolean> {
   if (useSupabase) {
     const { data, error } = await supabase
       .from('friend_lists')
@@ -885,19 +931,20 @@ async function isFollowingShareId(userId: string, shareId: string): Promise<bool
       .eq('friend_share_id', shareId)
       .maybeSingle();
 
+    if (options?.throwOnError && error) throw error;
     return !error && !!data;
   }
 
-  const friends = loadFriendsFromLocalStorage(userId);
+  const friends = loadFriendsFromLocalStorage(userId, options);
   return friends.some(f => f.friendShareId === shareId);
 }
 
 // Get people following you (Followers)
-export async function getFollowers(userId: string): Promise<FollowerEntry[]> {
+export async function getFollowers(userId: string, options?: ReadOptions): Promise<FollowerEntry[]> {
   logger.database('getFollowers', 'friend_lists', { userId });
   
   // Get my share profile
-  const myShareProfile = await getShareProfile(userId);
+  const myShareProfile = await getShareProfile(userId, options);
   
   if (!myShareProfile) {
     logger.debug('No share profile found, no followers', { userId });
@@ -917,6 +964,7 @@ export async function getFollowers(userId: string): Promise<FollowerEntry[]> {
       .order('added_at', { ascending: false });
 
     if (error || !data) {
+      if (options?.throwOnError) throw error ?? new Error('Missing followers list');
       logger.error('Failed to load followers from Supabase', error, { userId, myShareId: myShareProfile.shareId });
       console.error('Failed to load followers from Supabase:', error);
       return [];
@@ -933,6 +981,7 @@ export async function getFollowers(userId: string): Promise<FollowerEntry[]> {
         followerEntries = allFriends.filter(f => f.friendShareId === myShareProfile.shareId);
       }
     } catch (error) {
+      if (options?.throwOnError) throw error;
       console.error('Failed to load followers from localStorage:', error);
     }
   }
@@ -940,16 +989,17 @@ export async function getFollowers(userId: string): Promise<FollowerEntry[]> {
   // Get my following list to check which followers I follow back
   let myFollowing: FriendEntry[] = [];
   if (useSupabase) {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('friend_lists')
       .select('*')
       .eq('user_id', userId);
-    
+
+    if (options?.throwOnError && error) throw error;
     if (data) {
       myFollowing = ((data as Record<string, unknown>[] | null) || []).map(mapSupabaseFriendToEntry);
     }
   } else {
-    myFollowing = loadFriendsFromLocalStorage(userId);
+    myFollowing = loadFriendsFromLocalStorage(userId, options);
   }
 
   // Enrich with profile data
@@ -960,7 +1010,7 @@ export async function getFollowers(userId: string): Promise<FollowerEntry[]> {
       logger.debug('Enriching follower', { index: index + 1, followerId: follower.id, followerUserId: follower.userId });
       
       // Get the follower's share profile (so we can link to their library)
-      const followerShareProfile = await getShareProfileByUserId(follower.userId);
+      const followerShareProfile = await getShareProfile(follower.userId, options);
       
       let profile: { displayName: string; avatarUrl: string } | null = null;
       let gameCount = 0;
@@ -968,15 +1018,15 @@ export async function getFollowers(userId: string): Promise<FollowerEntry[]> {
 
       if (followerShareProfile && followerShareProfile.enabled) {
         logger.debug('Follower has enabled sharing', { index: index + 1, shareId: followerShareProfile.shareId });
-        profile = await getSharedUserProfile(followerShareProfile.shareId);
-        const games = await loadSharedGames(followerShareProfile.shareId);
+        profile = await getSharedUserProfile(followerShareProfile.shareId, options);
+        const games = await loadSharedGames(followerShareProfile.shareId, options);
         gameCount = games.length;
         followerShareId = followerShareProfile.shareId;
         logger.debug('Follower profile loaded', { index: index + 1, gameCount });
       } else {
         // They don't have sharing enabled, try to get basic profile
         logger.debug('Follower sharing disabled, using basic profile', { index: index + 1 });
-        profile = await getUserProfile(follower.userId);
+        profile = await getUserProfile(follower.userId, options);
       }
 
       // Check if I follow them back
@@ -1004,34 +1054,6 @@ export async function getFollowers(userId: string): Promise<FollowerEntry[]> {
   return enrichedFollowers;
 }
 
-// Get share profile by user ID (helper)
-async function getShareProfileByUserId(userId: string): Promise<ShareProfile | null> {
-  if (useSupabase) {
-    const { data, error } = await supabase
-      .from('share_profiles')
-      .select('*')
-      .eq('user_id', userId)
-      .maybeSingle();
-
-    if (error || !data) {
-      return null;
-    }
-    return mapSupabaseShareToProfile(data);
-  }
-
-  // localStorage fallback
-  try {
-    const stored = localStorage.getItem(SHARE_STORAGE_KEY);
-    if (stored) {
-      const profiles = JSON.parse(stored) as ShareProfile[];
-      return profiles.find(p => p.userId === userId) || null;
-    }
-  } catch (error) {
-    console.error('Failed to get share profile by userId from localStorage:', error);
-  }
-  return null;
-}
-
 // Legacy aliases for backwards compatibility
 export const isFriend = isFollowing;
 export const addFriend = followUser;
@@ -1041,31 +1063,20 @@ export const getFriends = getFollowing;
 
 // Delete user account and all associated data
 export async function deleteUserAccount(userId: string): Promise<boolean> {
+  const session = writableSession(userId);
+  if (!session) return false;
   if (useSupabase) {
     try {
-      // Delete user data in order (due to foreign key constraints)
-      // Note: The database should have ON DELETE CASCADE set up for most relations
-      
-      // Delete friend lists
-      await supabase.from('friend_lists').delete().eq('user_id', userId);
-      
-      // Delete share profile
-      await supabase.from('share_profiles').delete().eq('user_id', userId);
-      
-      // Delete games
-      await supabase.from('games').delete().eq('user_id', userId);
-      
-      // Delete profile
-      await supabase.from('profiles').delete().eq('id', userId);
-      
-      // Note: Deleting the auth user requires admin privileges
-      // This should be done via a server-side endpoint or database function
-      // For now, the user data is deleted and they will be signed out
-      // The auth user record will remain but without any associated data
-      
-      return true;
+      // Preserve foreign-key order. Removing the auth user would require admin privileges.
+      for (const table of ['friend_lists', 'share_profiles', 'games', 'profiles']) {
+        if (session !== writableSession(userId)) return false;
+        const column = table === 'profiles' ? 'id' : 'user_id';
+        const { error } = await supabase.from(table).delete().eq(column, userId);
+        if (error) throw error;
+      }
+      return session === getOfflineCacheSession();
     } catch (error) {
-      console.error('Failed to delete user account:', error);
+      logger.error('Failed to delete user account', error);
       return false;
     }
   }
@@ -1209,10 +1220,7 @@ export async function getTrendingGames(userId?: string): Promise<TrendingRespons
       .order('added_at', { ascending: false })
       .limit(1000);
 
-    if (allError) {
-      logger.error('Failed to fetch game additions', allError);
-      return getEmptyTrendingResponse();
-    }
+    if (allError) throw allError;
 
     // Aggregate the data
     const aggregateMap = new Map<number, { count: number; recentCount: number; lastAddedAt: string }>();
@@ -1305,7 +1313,7 @@ export async function getTrendingGames(userId?: string): Promise<TrendingRespons
     return response;
   } catch (error) {
     logger.error('Error getting trending games', error);
-    return getEmptyTrendingResponse();
+    throw error;
   }
 }
 

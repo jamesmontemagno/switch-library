@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { removeFriend } from '../services/database';
 import { useAuth } from '../hooks/useAuth';
+import { ModalOverlay } from './ModalOverlay';
 import './AddGameModal.css';
 
 interface RemoveFriendModalProps {
@@ -15,58 +16,46 @@ export function RemoveFriendModal({ friendId, friendNickname, onClose, onRemove 
   const [isRemoving, setIsRemoving] = useState(false);
   const [error, setError] = useState('');
 
-  const handleRemove = async () => {
-    if (!user) return;
+  const handleRemove = async (event: React.MouseEvent<HTMLButtonElement>) => {
+    const trigger = event.currentTarget;
+    if (!user || !navigator.onLine || isRemoving) return;
 
     setIsRemoving(true);
     setError('');
 
     try {
       const success = await removeFriend(user.id, friendId);
+      if (!navigator.onLine || !trigger.isConnected) return;
       
       if (success) {
         await onRemove();
-        onClose();
+        if (navigator.onLine && trigger.isConnected) onClose();
       } else {
         setError('Failed to remove friend. Please try again.');
       }
-    } catch (err) {
+    } catch {
       setError('Failed to remove friend. Please try again.');
-      console.error('Error removing friend:', err);
     } finally {
       setIsRemoving(false);
     }
   };
 
   return (
-    <div className="modal-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-labelledby="remove-friend-modal-title">
-      <div className="modal add-game-modal" onClick={e => e.stopPropagation()}>
+    <ModalOverlay onClose={onClose} aria-labelledby="remove-friend-modal-title">
+      <div className="modal social-dialog">
         <header className="modal-header">
-          <h2 id="remove-friend-modal-title">Remove Friend</h2>
+          <h2 id="remove-friend-modal-title">Unfollow user?</h2>
           <button onClick={onClose} className="modal-close" aria-label="Close" disabled={isRemoving}>
             ✕
           </button>
         </header>
         <div className="modal-form">
-          <p style={{ margin: '0 0 1rem', lineHeight: '1.6' }}>
-            Are you sure you want to remove <strong>{friendNickname}</strong> from your friends?
-          </p>
-          <p style={{ margin: '0 0 1.5rem', fontSize: '0.875rem', opacity: 0.7 }}>
-            This action cannot be undone.
+          <p>
+            This removes <strong>{friendNickname}</strong> and their nickname from your Following list.
+            You’ll need their library link to follow them again.
           </p>
 
-          {error && (
-            <div style={{ 
-              padding: '0.75rem', 
-              backgroundColor: 'rgba(220, 38, 38, 0.1)', 
-              color: 'var(--error-color, red)',
-              borderRadius: '0.5rem',
-              fontSize: '0.875rem',
-              marginBottom: '1rem',
-            }}>
-              {error}
-            </div>
-          )}
+          {error && <p role="alert">{error}</p>}
 
           <div className="modal-actions">
             <button type="button" onClick={onClose} className="btn-cancel" disabled={isRemoving}>
@@ -78,11 +67,11 @@ export function RemoveFriendModal({ friendId, friendNickname, onClose, onRemove 
               className="btn-delete"
               disabled={isRemoving}
             >
-              {isRemoving ? 'Removing...' : 'Remove'}
+              {isRemoving ? 'Unfollowing…' : 'Unfollow'}
             </button>
           </div>
         </div>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

@@ -1,522 +1,314 @@
-/* AddGameModal specific styles */
-
-.add-game-modal {
-  max-height: 90vh;
-  overflow-y: auto;
-}
-
-/* Input with actions */
-.input-with-actions {
-  position: relative;
-}
-
-/* Helper actions */
-.helper-actions {
+/* Shared dialog shell. Keep page styles out of the top layer. */
+.modal-overlay[open] {
+  --dialog-pad: clamp(1rem, 4vw, 1.5rem);
+  position: fixed;
+  inset: 0;
   display: flex;
-  gap: 0.75rem;
-  margin-top: 0.5rem;
-  flex-wrap: wrap;
-  align-items: center;
-}
-
-.btn-helper {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.5rem 1rem;
-  font-size: 0.875rem;
-  font-weight: 500;
-  background: var(--btn-secondary-bg);
-  color: var(--text-primary);
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: background-color 0.2s;
-}
-
-.btn-helper:hover:not(:disabled) {
-  background: var(--btn-secondary-hover);
-}
-
-.btn-helper:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.helper-status {
-  font-size: 0.875rem;
-  color: var(--text-secondary);
-  font-style: italic;
-}
-
-/* OCR Suggestions */
-.ocr-suggestions {
-  margin-top: 0.75rem;
-  padding: 1rem;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-}
-
-.ocr-suggestions-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 0.75rem;
-  font-size: 0.875rem;
-  font-weight: 600;
-}
-
-.btn-close-suggestions {
-  background: none;
-  border: none;
-  font-size: 1rem;
-  cursor: pointer;
-  color: #666;
-  padding: 0.25rem;
-}
-
-.btn-close-suggestions:hover {
-  color: #e60012;
-}
-
-.ocr-suggestion-item {
-  display: block;
-  width: 100%;
-  padding: 0.5rem 0.75rem;
-  margin-bottom: 0.5rem;
-  text-align: left;
-  background: var(--input-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  cursor: pointer;
-  transition: all 0.2s;
-  font-size: 0.9375rem;
-  color: var(--text-primary);
-}
-
-.ocr-suggestion-item:last-child {
-  margin-bottom: 0;
-}
-
-.ocr-suggestion-item:hover {
-  background: var(--bg-tertiary);
-  border-color: var(--primary);
-}
-
-/* TheGamesDB Search Button */
-.search-header {
-  display: flex;
-  gap: 0.5rem;
-}
-
-.btn-search {
-  flex: 1;
-  padding: 0.75rem 1rem;
-  font-size: 1rem;
-  font-weight: 600;
-  color: white;
-  background: linear-gradient(135deg, #0066cc 0%, #0052a3 100%);
-  border: none;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: transform 0.2s, box-shadow 0.2s;
-  box-shadow: 0 2px 8px rgba(0, 102, 204, 0.2);
-}
-
-/* Mode tabs */
-.mode-tabs {
-  display: flex;
-  gap: 0.5rem;
-  margin-bottom: 1rem;
-}
-
-.mode-tab {
-  flex: 1;
-  padding: 0.75rem 1rem;
-  font-size: 0.95rem;
-  font-weight: 600;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--bg-secondary);
-  color: var(--text-primary);
-  cursor: pointer;
-  transition: all 0.2s;
-}
-
-.mode-tab.active {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: white;
-  box-shadow: 0 2px 8px rgba(230, 0, 18, 0.2);
-}
-
-.mode-tab:hover:not(.active) {
-  background: var(--bg-tertiary);
-}
-
-/* Search Filters */
-.search-filters {
-  display: flex;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-  margin: 0.75rem 0;
   align-items: flex-end;
+  justify-content: center;
+  overflow: hidden;
+  background: var(--modal-overlay);
+  backdrop-filter: blur(5px);
+  padding: max(0.75rem, env(safe-area-inset-top)) 0 0;
 }
 
-.filter-group {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  min-width: 120px;
-}
-
-.filter-group label {
-  font-size: 0.8rem;
-  font-weight: 600;
-}
-
-.filter-checkbox {
-  display: flex;
-  align-items: center;
-  gap: 0.25rem;
-  font-size: 0.85rem;
-  cursor: pointer;
-}
-
-.filter-checkbox input {
-  cursor: pointer;
-}
-
-.btn-search:hover:not(:disabled) {
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(0, 102, 204, 0.3);
-}
-
-.btn-search:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
-  transform: none;
-}
-
-.btn-settings {
-  padding: 0.75rem 1rem;
-  font-size: 1.25rem;
-  background: var(--btn-secondary-bg);
-  border: none;
-  border-radius: 8px;
-  cursor: pointer;
-  transition: all 0.2s;
-  line-height: 1;
-  color: var(--text-primary);
-}
-
-.btn-settings:hover {
-  background: var(--btn-secondary-hover);
-  transform: scale(1.05);
-}
-
-/* Search Settings */
-.search-settings {
-  margin-top: 0.75rem;
-  padding: 1rem;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-}
-
-.search-settings h4 {
-  margin: 0 0 0.5rem 0;
-  font-size: 0.9375rem;
-  font-weight: 600;
-}
-
-.settings-description {
-  margin: 0 0 0.75rem 0;
-  font-size: 0.8125rem;
-  color: var(--text-secondary);
-}
-
-.region-toggles {
-  display: flex;
-  gap: 0.75rem;
-  flex-wrap: wrap;
-}
-
-.region-toggle {
-  display: flex;
-  align-items: center;
-  gap: 0.375rem;
-  padding: 0.5rem 0.75rem;
-  background: var(--input-bg);
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  cursor: pointer;
-  transition: all 0.2s;
-  font-size: 0.875rem;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-
-.region-toggle:hover {
-  border-color: #0066cc;
-  background: var(--primary-light);
-}
-
-.region-toggle input[type="checkbox"] {
-  cursor: pointer;
-}
-
-/* Search Messages */
-.search-message {
-  margin-top: 0.75rem;
-  padding: 0.75rem;
-  font-size: 0.875rem;
-  background: var(--info-bg);
-  border: 1px solid var(--info-border);
-  border-radius: 6px;
-  color: var(--text-primary);
-}
-
-.search-message.error {
-  background: var(--error-bg);
-  border-color: var(--error-border);
-  color: var(--error);
-}
-
-/* Search Results */
-.search-results {
-  margin-top: 0.75rem;
-  max-height: 300px;
+.modal-overlay > :is(.modal, .quick-add-modal, .delete-confirmation-modal) {
+  width: 100%;
+  max-width: var(--dialog-width, 34rem);
+  max-height: 100%;
   overflow-y: auto;
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  background: var(--input-bg);
+  overscroll-behavior: contain;
+  scroll-padding-block: 6rem;
+  overflow-wrap: anywhere;
+  background: var(--card-bg);
+  color: var(--text-primary);
+  text-align: start;
+  padding: 0 0 env(safe-area-inset-bottom, 0px);
+  border-radius: var(--radius) var(--radius) 0 0;
+  box-shadow: var(--lift);
 }
 
-.search-results-header {
-  padding: 0.75rem 1rem;
-  margin: 0;
-  font-size: 0.875rem;
-  font-weight: 600;
-  background: var(--bg-secondary);
-  border-bottom: 1px solid var(--border-color);
+.modal-overlay .delete-confirmation-modal {
+  --dialog-width: 29rem;
+}
+
+.modal-overlay .modal-header {
   position: sticky;
   top: 0;
-}
-
-.search-result-item {
+  z-index: 2;
   display: flex;
+  align-items: center;
   justify-content: space-between;
-  align-items: center;
-  width: 100%;
-  padding: 0.875rem 1rem;
-  text-align: left;
-  background: var(--input-bg);
-  border: none;
-  border-bottom: 1px solid var(--border-color);
-  cursor: pointer;
-  transition: background-color 0.2s;
-  color: var(--text-primary);
-}
-
-.search-result-item:last-child {
-  border-bottom: none;
-}
-
-.search-result-item:hover {
-  background: var(--bg-secondary);
-}
-
-/* Detailed search result with boxart */
-.search-result-item-detailed {
-  display: flex;
   gap: 1rem;
-  align-items: flex-start;
-  width: 100%;
-  padding: 0.875rem 1rem;
-  text-align: left;
+  padding: 1rem var(--dialog-pad);
+  background: var(--card-bg);
+  border-bottom: 1px solid var(--border-color);
 }
 
-.result-overview {
-  margin: 0.25rem 0 0 0;
-  font-size: 0.8125rem;
-  color: var(--text-secondary);
-  line-height: 1.4;
+.modal-overlay .delete-confirmation-modal .modal-header {
+  position: static;
 }
 
-.search-result-item-detailed:last-child {
-  border-bottom: none;
-}
-
-.search-result-item-detailed:hover {
-  background: var(--bg-secondary);
-}
-
-.result-boxart {
-  width: 60px;
-  height: 80px;
-  object-fit: cover;
-  border-radius: 4px;
-  flex-shrink: 0;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
-}
-
-.result-details {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-  min-width: 0;
-}
-
-.result-title {
-  font-weight: 500;
-  font-size: 0.9375rem;
-}
-
-.result-date {
-  font-size: 0.8125rem;
-  color: var(--text-secondary);
-  margin-left: 0.5rem;
-}
-
-/* Selected Game Preview */
-.selected-game-preview {
-  margin-top: 0.75rem;
-  padding: 1rem;
-  background: var(--success-bg);
-  border: 1px solid var(--success-border);
-  border-radius: 8px;
-}
-
-.preview-label {
-  margin: 0 0 0.5rem 0;
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--success);
-}
-
-.preview-cover {
-  max-width: 120px;
-  max-height: 160px;
-  border-radius: 6px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-}
-
-/* Barcode Scanner */
-.barcode-scanner {
-  margin-top: 0.75rem;
-  padding: 1rem;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  text-align: center;
-}
-
-.scanner-video {
-  width: 100%;
-  max-width: 400px;
-  border-radius: 8px;
-  background: #000;
-}
-
-.scanner-instruction {
-  margin: 0.5rem 0 0;
-  font-size: 0.875rem;
-  color: var(--text-secondary);
-}
-
-/* Additional Details Section */
-.btn-toggle-section {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  width: 100%;
-  padding: 0.75rem 1rem;
-  font-size: 0.9375rem;
-  font-weight: 600;
-  text-align: left;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
-  cursor: pointer;
-  transition: all 0.2s;
+.modal-overlay .modal-header h2 {
+  margin: 0;
+  font-size: 1.3rem;
   color: var(--text-primary);
 }
 
-.btn-toggle-section:hover {
-  background: var(--bg-tertiary);
-  border-color: var(--border-dark);
-}
-
-.additional-details {
-  margin-top: 0.75rem;
-  padding: 1rem;
+.modal-overlay .modal-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  font-size: 1.2rem;
+  line-height: 1;
   background: var(--bg-secondary);
-  border: 1px solid var(--border-color);
-  border-radius: 8px;
+  color: var(--text-primary);
+  cursor: pointer;
 }
 
-.additional-details .form-group {
+.modal-overlay :is(.modal-close, .btn-cancel):hover:not(:disabled) {
+  background: var(--bg-tertiary);
+}
+
+.modal-overlay :is(.modal-form, .modal-content) {
+  padding: var(--dialog-pad);
+}
+
+.modal-overlay .modal-content p {
+  margin: 0;
+}
+
+.modal-overlay .modal-content .warning-text {
+  margin-top: 0.5rem;
+  color: var(--brand-ink);
+  font-weight: 600;
+}
+
+.modal-overlay .form-group {
+  min-width: 0;
+  margin: 0 0 1rem;
+}
+
+.modal-overlay .form-group > label:not(.checkbox-label),
+.entry-choice legend {
+  display: block;
+  padding: 0;
+  margin: 0 0 0.375rem;
+  color: var(--text-primary);
+  font-size: 0.875rem;
+  font-weight: 650;
+}
+
+.modal-overlay :is(input:not([type="radio"], [type="checkbox"]), select, textarea) {
+  display: block;
+  min-width: 0;
+  width: 100%;
+  min-height: 2.875rem;
+  padding: 0.625rem 0.75rem;
+  font: inherit;
+  font-size: 1rem;
+  color: var(--text-primary);
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  border-radius: var(--radius-sm);
+}
+
+.modal-overlay textarea {
+  resize: vertical;
+}
+
+.modal-overlay ::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+.modal-overlay .modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--border-color);
+  background: var(--card-bg);
+}
+
+.modal-overlay :is(.modal, .quick-add-modal, .delete-confirmation-modal) > .modal-actions,
+.game-entry-dialog form > .modal-actions {
+  padding: 1rem var(--dialog-pad);
+}
+
+.modal-overlay .modal-actions button {
+  min-height: 2.75rem;
+  white-space: normal;
+}
+
+.modal-overlay :is(.btn-submit, .btn-cancel, .btn-delete) {
+  padding: 0.6875rem 1.125rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: var(--primary);
+  color: var(--on-primary);
+  font-size: 0.9375rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.modal-overlay .btn-cancel {
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  border-color: var(--border-color);
+}
+
+.modal-overlay :is(.btn-submit, .btn-delete):hover:not(:disabled) {
+  background: var(--primary-hover);
+}
+
+.modal-overlay :is(.btn-submit, .btn-cancel, .btn-delete):disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Collection entry fields */
+.game-entry-dialog {
+  --dialog-width: 40rem;
+}
+
+.game-entry-dialog .entry-fields,
+.game-entry-dialog .entry-choice {
+  min-inline-size: 0;
+  margin-inline: 0;
+  border: 0;
+}
+
+.game-entry-dialog .entry-fields {
+  padding-bottom: 0;
+}
+
+.game-entry-dialog .entry-choice {
+  padding: 0;
+}
+
+.entry-choice > div,
+.entry-checks {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.entry-checks {
   margin-bottom: 1rem;
 }
 
-.additional-details .form-group:last-child {
-  margin-bottom: 0;
-}
-
-.checkbox-label {
+.entry-checks label,
+.entry-choice label {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
+  justify-content: center;
+  gap: 0.375rem;
+  min-height: 2.875rem;
+  padding: 0.5rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+  background: var(--input-bg);
+  border: 1px solid var(--border-color);
   cursor: pointer;
-  font-weight: 500;
 }
 
-.checkbox-label input[type="checkbox"] {
+.entry-checks label:has(:checked),
+.entry-choice label:has(:checked) {
+  background: color-mix(in srgb, var(--card-bg) 94%, var(--brand-ink));
+  border-color: var(--brand-ink);
+}
+
+.entry-checks input,
+.entry-choice input {
+  margin: 0;
+  flex: none;
   width: 1.125rem;
   height: 1.125rem;
+}
+
+.entry-checks svg,
+.entry-choice svg {
+  color: var(--brand-ink);
+}
+
+.entry-optional {
+  margin-bottom: 1rem;
+}
+
+.entry-optional summary {
+  padding: 0.75rem 0;
+  font-weight: 650;
   cursor: pointer;
 }
 
-.checkbox-label span {
+.entry-optional summary::marker {
+  color: var(--brand-ink);
+}
+
+.entry-optional summary span {
+  font-weight: 400;
+  color: var(--text-secondary);
+}
+
+.game-entry-dialog .entry-error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--brand-ink);
+  font-weight: 600;
   font-size: 0.9375rem;
 }
 
-/* Improved checkbox styling for completed/beaten */
-.checkbox-label-improved {
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0.875rem 1rem;
-  background: var(--bg-secondary);
-  border: 2px solid var(--border-color);
-  border-radius: 8px;
-  cursor: pointer;
-  font-weight: 500;
-  transition: all 0.2s;
+@media (max-width: 38rem) {
+  .modal-overlay .modal-actions button {
+    flex: 1 1 auto;
+    padding-inline: 0.75rem;
+  }
 }
 
-.checkbox-label-improved:hover {
-  background: var(--bg-tertiary);
-  border-color: #22c55e;
+@media (max-width: 23rem) {
+  .entry-checks svg,
+  .entry-choice svg {
+    display: none;
+  }
 }
 
-.checkbox-label-improved input[type="checkbox"] {
-  width: 1.5rem;
-  height: 1.5rem;
-  cursor: pointer;
-  accent-color: #22c55e;
+@media (min-width: 38.01rem) {
+  .modal-overlay[open] {
+    align-items: center;
+    padding: 1.5rem;
+  }
+
+  .modal-overlay > :is(.modal, .quick-add-modal, .delete-confirmation-modal) {
+    border-radius: var(--radius);
+    padding-bottom: 0;
+  }
+
+  .game-entry-dialog .form-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+  }
 }
 
-.checkbox-label-improved .checkbox-text {
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--text-primary);
+@media (min-height: 32rem) {
+  .game-entry-dialog .modal-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
+  }
 }
 
-.checkbox-label-improved input[type="checkbox"]:checked + .checkbox-text {
-  color: #22c55e;
+@media (max-height: 32rem) {
+  .modal-overlay .modal-header {
+    position: static;
+  }
 }
-

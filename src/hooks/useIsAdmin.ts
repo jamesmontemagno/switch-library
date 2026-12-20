@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from './useAuth';
+import { useOnlineStatus } from './useOnlineStatus';
 import { getFullUserProfile } from '../services/database';
 import { logger } from '../services/logger';
 
@@ -18,70 +19,34 @@ import { logger } from '../services/logger';
  */
 export function useIsAdmin(): { isAdmin: boolean; isChecking: boolean } {
   const { user } = useAuth();
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [isChecking, setIsChecking] = useState(true);
-  
+  const online = useOnlineStatus();
+  const currentUser = online ? user : null;
+  const [result, setResult] = useState<{ user: typeof user; isAdmin: boolean } | null>(null);
+
   useEffect(() => {
+    let active = true;
     async function checkAdminStatus() {
-      if (!user) {
-        logger.debug('useIsAdmin: No user, returning false');
-        setIsAdmin(false);
-        setIsChecking(false);
-        return;
-      }
-      
-      logger.info('useIsAdmin: Checking admin status for user', { userId: user.id, login: user.login });
-      
+      setResult(null);
+      if (!currentUser || !navigator.onLine) return;
+
       try {
-        // Fetch account level from database (only happens when needed)
-        logger.debug('useIsAdmin: Fetching profile from database');
-        const profile = await getFullUserProfile(user.id);
-        logger.info('useIsAdmin: Profile fetched', { accountLevel: profile?.accountLevel, hasProfile: !!profile });
-        
-        const hasAdminLevel = profile?.accountLevel === 'admin';
-        
-        if (!hasAdminLevel) {
-          logger.info('useIsAdmin: User is not admin', { accountLevel: profile?.accountLevel });
-          setIsAdmin(false);
-          setIsChecking(false);
-          return;
-        }
-        
-        logger.info('useIsAdmin: User has admin level in database');
-        
-        // Check allowlist if configured (additional security layer)
-        const allowlist = import.meta.env.VITE_ADMIN_ALLOWLIST;
-        
-        if (allowlist) {
-          const allowedIds = allowlist.split(',').map(id => id.trim()).filter(id => id.length > 0);
-          logger.info('useIsAdmin: Allowlist configured', { allowedIds, userInList: allowedIds.includes(user.id) });
-          
-          if (allowedIds.length > 0) {
-            // If allowlist is configured, user must be in it
-            const isInAllowlist = allowedIds.includes(user.id);
-            logger.info('useIsAdmin: Allowlist check result', { isInAllowlist });
-            setIsAdmin(isInAllowlist);
-            setIsChecking(false);
-            return;
-          }
-        } else {
-          logger.info('useIsAdmin: No allowlist configured, using database level only');
-        }
-        
-        // No allowlist configured, just check database level
-        logger.info('useIsAdmin: Final result - user is admin');
-        setIsAdmin(true);
-        setIsChecking(false);
+        const profile = await getFullUserProfile(currentUser.id);
+        if (!active || !navigator.onLine) return;
+        const allowedIds = import.meta.env.VITE_ADMIN_ALLOWLIST?.split(',').map(id => id.trim()).filter(Boolean);
+        const isAdmin = profile?.accountLevel === 'admin' && (!allowedIds?.length || allowedIds.includes(currentUser.id));
+        setResult({ user: currentUser, isAdmin });
       } catch (error) {
-        logger.error('Failed to check admin status', error, { userId: user.id });
-        setIsAdmin(false);
-        setIsChecking(false);
+        logger.error('Failed to check admin status', error);
+        if (active) setResult({ user: currentUser, isAdmin: false });
       }
     }
-    
+
     checkAdminStatus();
-  }, [user]);
-  
-  // Return both the status and checking state so components can wait
-  return { isAdmin, isChecking };
+    return () => { active = false; };
+  }, [currentUser]);
+
+  return {
+    isAdmin: !!currentUser && result?.user === currentUser && result.isAdmin,
+    isChecking: !!currentUser && result?.user !== currentUser,
+  };
 }

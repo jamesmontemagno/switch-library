@@ -1,59 +1,37 @@
 import { Link, useLocation } from 'react-router-dom';
-import { useIsAdmin } from '../hooks/useIsAdmin';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { faMagnifyingGlass, faBookOpen, faUserGroup, faChartLine, faCalendarDays } from '@fortawesome/free-solid-svg-icons';
+import { faCalendarDays, faChartLine, faLayerGroup, faMagnifyingGlass, faUserGroup } from '@fortawesome/free-solid-svg-icons';
+import { useIsAdmin } from '../hooks/useIsAdmin';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import './BottomNavigation.css';
 
 export function BottomNavigation() {
-  const location = useLocation();
+  const { pathname, search } = useLocation();
   const { isAdmin } = useIsAdmin();
-
-  const isActive = (path: string) => location.pathname === path;
+  const online = useOnlineStatus();
+  const lookup = '/library?lookup=1';
+  const current = pathname.startsWith('/game/') ? '/library'
+    : !online && pathname + search === lookup ? lookup : pathname;
+  const links = [
+    { to: '/library', label: 'Library', icon: faLayerGroup },
+    { to: online ? '/search' : lookup, label: online ? 'Search' : 'Look up', icon: faMagnifyingGlass },
+    { to: '/friends', label: 'Friends', icon: faUserGroup },
+    ...(online ? [{ to: '/calendar', label: 'Upcoming', icon: faCalendarDays }] : []),
+    ...(online && isAdmin ? [{ to: '/admin', label: 'Admin', icon: faChartLine }] : []),
+  ];
 
   return (
-    <nav className="bottom-navigation" aria-label="Bottom navigation">
-      <Link 
-        to="/search" 
-        className={`bottom-nav-item ${isActive('/search') ? 'active' : ''}`}
-        aria-label="Search"
-      >
-        <FontAwesomeIcon icon={faMagnifyingGlass} />
-        <span>Search</span>
-      </Link>
-      <Link 
-        to="/library" 
-        className={`bottom-nav-item ${isActive('/library') ? 'active' : ''}`}
-        aria-label="Library"
-      >
-        <FontAwesomeIcon icon={faBookOpen} />
-        <span>Library</span>
-      </Link>
-      <Link 
-        to="/friends" 
-        className={`bottom-nav-item ${isActive('/friends') ? 'active' : ''}`}
-        aria-label="Following"
-      >
-        <FontAwesomeIcon icon={faUserGroup} />
-        <span>Following</span>
-      </Link>
-      <Link 
-        to="/calendar" 
-        className={`bottom-nav-item ${isActive('/calendar') ? 'active' : ''}`}
-        aria-label="Upcoming releases"
-      >
-        <FontAwesomeIcon icon={faCalendarDays} />
-        <span>Upcoming</span>
-      </Link>
-      {isAdmin && (
-        <Link 
-          to="/admin" 
-          className={`bottom-nav-item ${isActive('/admin') ? 'active' : ''}`}
-          aria-label="Admin"
-        >
-          <FontAwesomeIcon icon={faChartLine} />
-          <span>Admin</span>
-        </Link>
-      )}
+    <nav className="bottom-navigation" aria-label="Main">
+      <ul>
+        {links.map(({ to, label, icon }) => (
+          <li key={to}>
+            <Link to={to} aria-current={current === to ? 'page' : undefined}>
+              <FontAwesomeIcon icon={icon} />
+              {label}
+            </Link>
+          </li>
+        ))}
+      </ul>
     </nav>
   );
 }

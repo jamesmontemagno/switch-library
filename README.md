@@ -11,7 +11,9 @@ A web app for tracking your Nintendo Switch and Nintendo Switch 2 game collectio
 - 🎮 **Track Your Collection** - Manage physical and digital games across Nintendo Switch and Switch 2
 - 🔍 **Game Search** - Powered by TheGamesDB with rich game metadata and cover art
 - ✍️ **Manual Entry** - Add games manually for those hard-to-find titles
-- 📊 **Multiple View Modes** - Grid, list, and compact views with customizable sorting
+- 📊 **Multiple View Modes** - Browse full covers, read notes in list view, or scan compact rows. Search, sort and filter by status, platform, format, completion and favorites.
+- 🛍️ **Store mode** - In **Library**, select **Store mode** and type a title to check all copies, even ones hidden by your filters. Check the status, console and format before you buy. **Exit** returns to your usual view.
+- 📅 **Release calendar** - Browse upcoming games by month and platform, or find recent releases in Search.
 - 🔗 **Share & Compare** - Share your library and compare collections with friends
 - 👥 **Friends System** - Follow other collectors, track followers, and discover shared games
 - 🔥 **Trending Games** - See what games the community is adding to their collections
@@ -27,7 +29,7 @@ A web app for tracking your Nintendo Switch and Nintendo Switch 2 game collectio
 
 This app is a full Progressive Web App with:
 - ✅ **Offline Support** - Service worker caches static assets and API responses
-- ✅ **Offline Mode** - View cached library and friends when offline (editing/adding disabled)
+- ✅ **Offline Mode** - Open Library and Friends while connected first. With a restored session, an offline launch opens Store mode. Use **Look up** to search saved titles or **Library** to browse. Saved details and friends are read-only; catalog search, sharing and comparison require a connection. Covers may be missing and saved data can be out of date. Signing out clears the offline snapshots.
 - ✅ **Installable** - Add to home screen on mobile and desktop
 - ✅ **Auto-Update Prompts** - Get notified when new versions are available
 - ✅ **Network Status Detection** - Visual indicators for online/offline state
@@ -54,7 +56,7 @@ The app includes multiple themes to customize your experience:
 | **NES** 🎮 | Retro gray inspired by the Nintendo Entertainment System |
 | **Famicom** 🇯🇵 | Warm cream with gold accents from the Japanese Famicom |
 
-Change themes in **Settings** from the user menu.
+Open **Settings** using the avatar or gear in the header. System follows changes to your device’s appearance.
 
 See [Themes.md](docs/Themes.md) for detailed documentation including color palettes and implementation details.
 

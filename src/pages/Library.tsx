@@ -1,769 +1,405 @@
-import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { useAuth } from '../hooks/useAuth';
-import { usePreferences } from '../hooks/usePreferences';
-import { useSEO } from '../hooks/useSEO';
-import { useOnlineStatus } from '../hooks/useOnlineStatus';
-import type { GameEntry, Platform, ShareProfile } from '../types';
-import { loadGames, saveGame, deleteGame as deleteGameFromDb, getShareProfile } from '../services/database';
-import { cacheLibraryData, loadCachedLibraryData } from '../services/offlineCache';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+import {
+  faStore, faBox, faCartShopping, faCheck, faCloud, faDollarSign, faEllipsis, faGamepad,
+  faGripLines, faHandHoldingHand, faHandshake, faHeart, faList, faMagnifyingGlass,
+  faPenToSquare, faPlus, faSliders, faStar, faTableCells, faTrash, faTrophy, faXmark,
+} from '@fortawesome/free-solid-svg-icons';
+import { Button } from '../components/Button';
 import { EditGameModal } from '../components/EditGameModal';
+import { ModalOverlay } from '../components/ModalOverlay';
+import { SegmentedControl } from '../components/SegmentedControl';
 import { ShareLibraryModal } from '../components/ShareLibraryModal';
 import { SharePromptBanner } from '../components/SharePromptBanner';
-import { SegmentedControl } from '../components/SegmentedControl';
-import { Button } from '../components/Button';
+import { useAuth } from '../hooks/useAuth';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { usePreferences, type UserPreferences } from '../hooks/usePreferences';
+import { useSEO } from '../hooks/useSEO';
+import { deleteGame, getShareProfile, loadGamesWithStatus, saveGame } from '../services/database';
+import { loadCachedLibraryData } from '../services/offlineCache';
 import { logger } from '../services/logger';
-import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { faPenToSquare, faGamepad, faTrash, faCartShopping, faTrophy, faLink, faMagnifyingGlass, faTableCells, faList, faGripLines, faPlus, faStar, faHeart, faHandHoldingHand, faHandshake, faDollarSign } from '@fortawesome/free-solid-svg-icons';
+import type { GameEntry, GameStatus } from '../types';
+import { coverImageUrl } from '../utils/coverImageUrl';
 import './Library.css';
 
-const DISMISSED_SHARE_PROMPT_KEY = 'dismissedSharePrompt';
+type Preferences = NonNullable<UserPreferences['library']>;
+type Collection = Awaited<ReturnType<typeof loadGamesWithStatus>>;
+type Action = { game: GameEntry; mode: 'manage' | 'edit' | 'delete' };
 
-type SortOption = 'title_asc' | 'title_desc' | 'added_newest' | 'added_oldest' | 'purchase_newest' | 'purchase_oldest' | 'platform' | 'format' | 'completed_first' | 'not_completed_first';
-type ViewMode = 'grid' | 'list' | 'compact';
-type FormatFilter = 'all' | 'Physical' | 'Digital';
+const statusIcons = {
+  Owned: faCheck, Wishlist: faHeart, Borrowed: faHandHoldingHand, Lent: faHandshake, Sold: faDollarSign,
+};
+const sortLabels = {
+  added_newest: 'Recently added', added_oldest: 'First added',
+  title_asc: 'Title A–Z', title_desc: 'Title Z–A',
+  purchase_newest: 'Newest purchase', purchase_oldest: 'Oldest purchase',
+  platform: 'Platform', format: 'Format',
+  completed_first: 'Completed first', not_completed_first: 'Unfinished first',
+};
+const views = [
+  { value: 'grid', label: 'Grid view', icon: <FontAwesomeIcon icon={faTableCells} /> },
+  { value: 'list', label: 'List view', icon: <FontAwesomeIcon icon={faList} /> },
+  { value: 'compact', label: 'Compact view', icon: <FontAwesomeIcon icon={faGripLines} /> },
+] satisfies { value: Preferences['viewMode']; label: string; icon: React.ReactNode }[];
+
+function compare(a: GameEntry, b: GameEntry, by: Preferences['sortBy']) {
+  switch (by) {
+    case 'title_asc': return a.title.localeCompare(b.title);
+    case 'title_desc': return b.title.localeCompare(a.title);
+    case 'added_newest': return Date.parse(b.createdAt) - Date.parse(a.createdAt);
+    case 'added_oldest': return Date.parse(a.createdAt) - Date.parse(b.createdAt);
+    case 'purchase_newest':
+    case 'purchase_oldest':
+      if (!a.purchaseDate || !b.purchaseDate) return Number(!!b.purchaseDate) - Number(!!a.purchaseDate);
+      return a.purchaseDate.localeCompare(b.purchaseDate) * (by === 'purchase_newest' ? -1 : 1);
+    case 'platform': return a.platform.localeCompare(b.platform);
+    case 'format': return a.format.localeCompare(b.format);
+    case 'completed_first': return Number(!!b.completed) - Number(!!a.completed);
+    case 'not_completed_first': return Number(!!a.completed) - Number(!!b.completed);
+  }
+}
+
+function normalize(title: string) {
+  return title.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
+}
 
 export function Library() {
   const { user } = useAuth();
-  const navigate = useNavigate();
-  const { preferences, updatePreferences } = usePreferences();
+  const userId = user?.id;
   const isOnline = useOnlineStatus();
-  
-  logger.component('Library', 'mount');
-  
+  const navigate = useNavigate();
+  const { key } = useLocation();
+  const [params, setParams] = useSearchParams();
+  const lookup = params.get('lookup') === '1';
+  const { preferences, updatePreferences } = usePreferences();
+  const library = preferences.library!;
+  const {
+    filterPlatform = 'all', filterFormat = 'all', filterCompleted = 'all',
+    filterFavorite = 'all', sortBy = 'added_newest', viewMode = 'grid',
+  } = library;
+  const [status, setStatus] = useState<GameStatus | 'all'>('all');
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  const [collection, setCollection] = useState<Collection | null>(() => {
+    const games = userId && loadCachedLibraryData(userId);
+    return games ? { games, source: 'cache' } : null;
+  });
+  const [retry, setRetry] = useState(0);
+  const [action, setAction] = useState<Action | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const [suggestSharing, setSuggestSharing] = useState(false);
+  const canWrite = isOnline && !lookup && collection?.source === 'fresh';
+
   useSEO({
-    title: 'My Library - My Switch Library',
-    description: 'Manage your Nintendo Switch game collection. Sort, filter, and organize your physical and digital games across Nintendo Switch and Switch 2.',
+    title: `${lookup ? 'Store mode' : 'My Library'} - My Switch Library`,
+    description: 'Check ownership and organize your physical and digital games for Nintendo Switch and Switch 2.',
     url: 'https://myswitchlibrary.com/library',
   });
-  
-  const [games, setGames] = useState<GameEntry[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [editingGame, setEditingGame] = useState<GameEntry | null>(null);
-  const [gameToDelete, setGameToDelete] = useState<GameEntry | null>(null);
-  const [filterPlatform, setFilterPlatform] = useState<Platform | 'all'>(preferences.library?.filterPlatform || 'all');
-  const [filterFormat, setFilterFormat] = useState<FormatFilter>(preferences.library?.filterFormat || 'all');
-  const [filterCompleted, setFilterCompleted] = useState<'all' | 'completed' | 'not_completed'>(preferences.library?.filterCompleted || 'all');
-  const [filterFavorite, setFilterFavorite] = useState<'all' | 'favorites_only' | 'not_favorites'>(preferences.library?.filterFavorite || 'all');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [sortBy, setSortBy] = useState<SortOption>(preferences.library?.sortBy || 'added_newest');
-  const [viewMode, setViewMode] = useState<ViewMode>(preferences.library?.viewMode || 'grid');
-  
-  // Mobile filters toggle
-  const [showFilters, setShowFilters] = useState(false);
-  
-  // Share state
-  const [shareProfile, setShareProfile] = useState<ShareProfile | null>(null);
-  const [showSharePanel, setShowSharePanel] = useState(false);
-  const [dismissedSharePrompt, setDismissedSharePrompt] = useState(() => {
-    try {
-      return localStorage.getItem(DISMISSED_SHARE_PROMPT_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
-
-  // Save preferences when filters/sort/view change
-  useEffect(() => {
-    updatePreferences({
-      library: {
-        filterPlatform,
-        filterFormat,
-        filterCompleted,
-        filterFavorite,
-        sortBy,
-        viewMode,
-      },
-    });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filterPlatform, filterFormat, filterCompleted, filterFavorite, sortBy, viewMode]);
-
-  // Load games on mount
-  const fetchGames = useCallback(async () => {
-    if (!user) return;
-    logger.info('Fetching library games', { userId: user.id });
-    
-    // Load from cache immediately for instant display
-    const cachedGames = loadCachedLibraryData(user.id);
-    if (cachedGames) {
-      setGames(cachedGames);
-      setIsLoading(false);
-      logger.info('Library data loaded from cache instantly', { gamesCount: cachedGames.length });
-    } else {
-      setIsLoading(true);
-    }
-    
-    try {
-      if (isOnline) {
-        // Online: fetch fresh data from database and update cache
-        const [userGames, userShareProfile] = await Promise.all([
-          loadGames(user.id),
-          getShareProfile(user.id)
-        ]);
-        setGames(userGames);
-        setShareProfile(userShareProfile);
-        
-        // Cache for offline use and future instant loads
-        cacheLibraryData(user.id, userGames);
-        
-        logger.info('Library data refreshed from database', { 
-          gamesCount: userGames.length, 
-          hasShareProfile: !!userShareProfile 
-        });
-      } else {
-        // Offline: we already loaded from cache above
-        if (!cachedGames) {
-          logger.info('No cached library data available');
-          setGames([]);
-        }
-        // Don't fetch share profile when offline
-        setShareProfile(null);
-      }
-    } catch (error) {
-      console.error('Failed to load games:', error);
-      // If we didn't have cache and there's an error, try loading from cache one more time
-      if (!cachedGames) {
-        const fallbackCachedGames = loadCachedLibraryData(user.id);
-        if (fallbackCachedGames) {
-          setGames(fallbackCachedGames);
-        }
-      }
-    } finally {
-      setIsLoading(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user]); // isOnline intentionally omitted - we check it at runtime but don't want to refetch on status changes
 
   useEffect(() => {
-    fetchGames();
-  }, [fetchGames]);
-
-  const filteredGames = games
-    .filter(game => {
-      const matchesPlatform = filterPlatform === 'all' || game.platform === filterPlatform;
-      const matchesFormat = filterFormat === 'all' || game.format === filterFormat;
-      const matchesCompleted = filterCompleted === 'all' || 
-        (filterCompleted === 'completed' && game.completed) || 
-        (filterCompleted === 'not_completed' && !game.completed);
-      const matchesFavorite = filterFavorite === 'all' ||
-        (filterFavorite === 'favorites_only' && game.isFavorite) ||
-        (filterFavorite === 'not_favorites' && !game.isFavorite);
-      const matchesSearch = game.title.toLowerCase().includes(searchQuery.toLowerCase());
-      return matchesPlatform && matchesFormat && matchesCompleted && matchesFavorite && matchesSearch;
-    })
-    .sort((a, b) => {
-      switch (sortBy) {
-        case 'title_asc':
-          return a.title.localeCompare(b.title);
-        case 'title_desc':
-          return b.title.localeCompare(a.title);
-        case 'added_newest':
-          return new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
-        case 'added_oldest':
-          return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
-        case 'purchase_newest':
-          if (!a.purchaseDate && !b.purchaseDate) return 0;
-          if (!a.purchaseDate) return 1;
-          if (!b.purchaseDate) return -1;
-          return new Date(b.purchaseDate).getTime() - new Date(a.purchaseDate).getTime();
-        case 'purchase_oldest':
-          if (!a.purchaseDate && !b.purchaseDate) return 0;
-          if (!a.purchaseDate) return 1;
-          if (!b.purchaseDate) return -1;
-          return new Date(a.purchaseDate).getTime() - new Date(b.purchaseDate).getTime();
-        case 'platform':
-          return a.platform.localeCompare(b.platform);
-        case 'format':
-          return a.format.localeCompare(b.format);
-        case 'completed_first':
-          return (b.completed ? 1 : 0) - (a.completed ? 1 : 0);
-        case 'not_completed_first':
-          return (a.completed ? 1 : 0) - (b.completed ? 1 : 0);
-        default:
-          return 0;
+    if (!userId) return;
+    let active = true;
+    loadGamesWithStatus(userId).then(result => {
+      if (!active) return;
+      setCollection(result);
+      if (result.source !== 'fresh') {
+        setAction(null);
+        setSharing(false);
       }
     });
-
-  const handleDeleteGame = async (id: string) => {
-    // Prevent deletion when offline
-    if (!isOnline) {
-      alert('You are offline. Game deletion is not available in offline mode.');
-      return;
+    function checkSharing() {
+      if (!isOnline || !userId) return;
+      getShareProfile(userId).then(profile => {
+        if (active) setSuggestSharing(!profile?.enabled && localStorage.getItem('dismissedSharePrompt') !== 'true');
+      }).catch(error => logger.error('Could not check sharing settings', error));
     }
-    
-    const gameToDelete = games.find(g => g.id === id);
-    if (gameToDelete) {
-      setGameToDelete(gameToDelete);
-    }
-  };
+    checkSharing();
+    window.addEventListener('library-sharing-changed', checkSharing);
+    return () => {
+      active = false;
+      window.removeEventListener('library-sharing-changed', checkSharing);
+    };
+  }, [userId, isOnline, retry]);
 
-  const confirmDelete = async () => {
-    if (!gameToDelete) return;
-    
-    // Double-check online status
-    if (!isOnline) {
-      alert('You are offline. Game deletion is not available in offline mode.');
-      setGameToDelete(null);
-      return;
-    }
-    
-    const success = await deleteGameFromDb(gameToDelete.id);
-    if (success) {
-      setGames(prev => prev.filter(g => g.id !== gameToDelete.id));
-    }
-    setGameToDelete(null);
-  };
+  const searchable = !!collection?.games.length;
+  useEffect(() => {
+    if (lookup) input.current?.focus();
+  }, [lookup, key, searchable]);
 
-  const handleEditGame = async (updatedGame: GameEntry) => {
-    // Prevent editing when offline
-    if (!isOnline) {
-      alert('You are offline. Game editing is not available in offline mode.');
-      setEditingGame(null);
-      return;
-    }
-    
-    const savedGame = await saveGame(updatedGame, games);
-    if (savedGame) {
-      setGames(prev => prev.map(g => g.id === savedGame.id ? savedGame : g));
-    }
-    setEditingGame(null);
-  };
-
-  const handleSharingEnabled = async () => {
-    // Prevent sharing changes when offline
-    if (!isOnline) {
-      return;
-    }
-    
-    // Refresh share profile after enabling sharing in modal
-    if (!user) return;
-    try {
-      const updatedProfile = await getShareProfile(user.id);
-      setShareProfile(updatedProfile);
-    } catch (error) {
-      console.error('Failed to refresh share profile:', error);
-    }
-  };
-
-  const handleDismissSharePrompt = () => {
-    setDismissedSharePrompt(true);
-    try {
-      localStorage.setItem(DISMISSED_SHARE_PROMPT_KEY, 'true');
-    } catch (error) {
-      console.error('Failed to save dismissal preference:', error);
-    }
-  };
-
-  const handleSharePromptClick = () => {
-    setShowSharePanel(true);
-  };
-
-  // Show share prompt if:
-  // 1. User has at least one game
-  // 2. Sharing is not enabled
-  // 3. User hasn't dismissed the prompt
-  const shouldShowSharePrompt = games.length > 0 && !shareProfile?.enabled && !dismissedSharePrompt;
-
-  const stats = {
-    total: games.length,
-    switch: games.filter(g => g.platform === 'Nintendo Switch').length,
-    switch2: games.filter(g => g.platform === 'Nintendo Switch 2').length,
-    physical: games.filter(g => g.format === 'Physical').length,
-    digital: games.filter(g => g.format === 'Digital').length,
-    completed: games.filter(g => g.completed).length,
-  };
-
-  if (isLoading) {
-    return (
-      <div className="library">
-        <div className="loading-container">
-          <div className="loading-spinner" aria-label="Loading" />
-          <p>Loading your library...</p>
-        </div>
-      </div>
-    );
+  function change(updates: Partial<Preferences>) {
+    updatePreferences({ library: { ...library, ...updates } });
   }
 
+  function clearFilters() {
+    setStatus('all');
+    change({ filterPlatform: 'all', filterFormat: 'all', filterCompleted: 'all', filterFavorite: 'all' });
+  }
+
+  const filterCount = [filterPlatform, filterFormat, filterCompleted, filterFavorite, status]
+    .filter(value => value !== 'all').length;
+  const results = useMemo(() => {
+    const words = normalize(query.trim()).split(/\s+/);
+    return collection?.games.filter(game => {
+      const title = normalize(game.title);
+      if (!words.every(word => title.includes(word))) return false;
+      // Store lookups must never hide a copy behind saved shelf filters.
+      return lookup || (
+        (status === 'all' || game.status === status) &&
+        (filterPlatform === 'all' || game.platform === filterPlatform) &&
+        (filterFormat === 'all' || game.format === filterFormat) &&
+        (filterCompleted === 'all' || !!game.completed === (filterCompleted === 'completed')) &&
+        (filterFavorite === 'all' || !!game.isFavorite === (filterFavorite === 'favorites_only'))
+      );
+    }).sort((a, b) => compare(a, b, lookup ? 'title_asc' : sortBy)) ?? [];
+  }, [collection, query, lookup, status, filterPlatform, filterFormat, filterCompleted, filterFavorite, sortBy]);
+
+  async function edit(entry: GameEntry) {
+    if (!canWrite || !collection) return;
+    const updated = await saveGame(entry, collection.games);
+    if (!updated) throw new Error('Could not save game');
+    setCollection({ ...collection, games: collection.games.map(game => game.id === updated.id ? updated : game) });
+    setAction(null);
+  }
+
+  async function remove(entry: GameEntry) {
+    if (!canWrite || deleting || !collection) return;
+    setDeleting(true);
+    const deleted = await deleteGame(entry.id, entry.userId);
+    setDeleting(false);
+    if (!deleted) return setDeleteError(true);
+    setCollection({ ...collection, games: collection.games.filter(game => game.id !== entry.id) });
+    setAction(null);
+  }
+
+  if (!collection) return <p className="loading-container" role="status">Loading your library…</p>;
+  const { games, source } = collection;
+  const switch2 = games.filter(game => game.platform === 'Nintendo Switch 2').length;
+  const visibleView = lookup ? 'compact' : viewMode;
+  const showCounts = lookup || filterCount > 0 || query.trim();
+
   return (
-    <div className="library">
-      <header className="library-header">
-        <div>
-          <h1>My Library</h1>
-          <p className="library-stats">
-            {stats.total} games • {stats.completed} completed • {stats.switch} Switch • {stats.switch2} Switch 2
-          </p>
-        </div>
-        <div className="header-actions">
-          <Button
-            variant="secondary"
-            size="lg"
-            icon={<FontAwesomeIcon icon={faLink} />}
-            onClick={() => {
-              if (!isOnline) {
-                alert('You are offline. Sharing settings are not available in offline mode.');
-                return;
-              }
-              setShowSharePanel(!showSharePanel);
-            }}
-            className={`btn-share ${shareProfile?.enabled ? 'active' : ''}`}
-            disabled={!isOnline}
-            title={!isOnline ? 'Sharing not available offline' : undefined}
-          >
-            {showSharePanel ? 'Hide Sharing' : 'Share'}
+    <div className="collection">
+      <header className="collection-heading">
+        <h1>{lookup ? 'Store mode' : 'My library'}</h1>
+        <div className="collection-actions">
+          <Button variant="secondary" title={lookup ? 'Exit store mode' : 'Store mode: check ownership across all games'}
+            icon={<FontAwesomeIcon icon={lookup ? faXmark : faStore} />}
+            onClick={() => setParams(lookup ? {} : { lookup: '1' }, { replace: true })}>
+            {lookup ? 'Exit' : 'Store mode'}
           </Button>
-          <Button
-            variant="primary"
-            size="lg"
-            icon={<FontAwesomeIcon icon={faPlus} />}
-            onClick={() => {
-              if (!isOnline) {
-                alert('You are offline. Adding games is not available in offline mode.');
-                return;
-              }
-              navigate('/search');
-            }}
-            disabled={!isOnline}
-            title={!isOnline ? 'Adding games not available offline' : undefined}
-          >
-            Add Games
-          </Button>
-        </div>
-      </header>
-
-      {/* Share Library Modal */}
-      {showSharePanel && user && (
-        <ShareLibraryModal 
-          userId={user.id} 
-          onClose={() => setShowSharePanel(false)}
-          onSharingEnabled={handleSharingEnabled}
-        />
-      )}
-
-      {/* Mobile Toolbar Header */}
-      <div className="toolbar-mobile-header">
-        <button 
-          className="btn-toggle-filters"
-          onClick={() => setShowFilters(!showFilters)}
-          aria-expanded={showFilters}
-          aria-label="Toggle filters and sort"
-        >
-          <span>🔧 Filters & Sort</span>
-          <span className="toggle-icon">{showFilters ? '▲' : '▼'}</span>
-        </button>
-        <div className="view-toggle-mobile">
-          <SegmentedControl
-            options={[
-              { value: 'grid', label: 'Grid View', icon: <FontAwesomeIcon icon={faTableCells} /> },
-              { value: 'compact', label: 'Compact View', icon: <FontAwesomeIcon icon={faGripLines} /> },
-            ]}
-            value={viewMode}
-            onChange={setViewMode}
-            ariaLabel="View mode"
-            variant="buttons"
-            size="sm"
-            iconOnly
-          />
-        </div>
-      </div>
-
-      <div className={`library-toolbar ${showFilters ? 'toolbar-expanded' : 'toolbar-collapsed'}`}>
-        <input
-          type="search"
-          placeholder="Search library..."
-          value={searchQuery}
-          onChange={(e) => setSearchQuery(e.target.value)}
-          className="search-input"
-          aria-label="Search library"
-        />
-        <select
-          value={filterPlatform}
-          onChange={(e) => setFilterPlatform(e.target.value as Platform | 'all')}
-          className="filter-select"
-          aria-label="Filter by platform"
-        >
-          <option value="all">All Platforms</option>
-          <option value="Nintendo Switch">Nintendo Switch</option>
-          <option value="Nintendo Switch 2">Nintendo Switch 2</option>
-        </select>
-        <select
-          value={filterFormat}
-          onChange={(e) => setFilterFormat(e.target.value as FormatFilter)}
-          className="filter-select"
-          aria-label="Filter by format"
-        >
-          <option value="all">All Formats</option>
-          <option value="Physical">Physical</option>
-          <option value="Digital">Digital</option>
-        </select>
-        <select
-          value={filterCompleted}
-          onChange={(e) => setFilterCompleted(e.target.value as 'all' | 'completed' | 'not_completed')}
-          className="filter-select"
-          aria-label="Filter by completion"
-        >
-          <option value="all">All Games</option>
-          <option value="completed">Completed</option>
-          <option value="not_completed">Not Completed</option>
-        </select>
-        <select
-          value={filterFavorite}
-          onChange={(e) => setFilterFavorite(e.target.value as 'all' | 'favorites_only' | 'not_favorites')}
-          className="filter-select"
-          aria-label="Filter by favorite"
-        >
-          <option value="all">All Games</option>
-          <option value="favorites_only">⭐ Favorites Only</option>
-          <option value="not_favorites">None Favorites</option>
-        </select>
-        <select
-          value={sortBy}
-          onChange={(e) => setSortBy(e.target.value as SortOption)}
-          className="filter-select sort-select"
-          aria-label="Sort by"
-        >
-          <option value="added_newest">Added (Newest)</option>
-          <option value="added_oldest">Added (Oldest)</option>
-          <option value="title_asc">Title (A-Z)</option>
-          <option value="title_desc">Title (Z-A)</option>
-          <option value="purchase_newest">Purchased (Newest)</option>
-          <option value="purchase_oldest">Purchased (Oldest)</option>
-          <option value="platform">Platform</option>
-          <option value="format">Format</option>
-          <option value="completed_first">Completed First</option>
-          <option value="not_completed_first">Not Completed First</option>
-        </select>
-        <div className="view-toggle-desktop">
-          <SegmentedControl
-            options={[
-              { value: 'grid', label: 'Grid View', icon: <FontAwesomeIcon icon={faTableCells} /> },
-              { value: 'list', label: 'List View', icon: <FontAwesomeIcon icon={faList} /> },
-              { value: 'compact', label: 'Compact View', icon: <FontAwesomeIcon icon={faGripLines} /> },
-            ]}
-            value={viewMode}
-            onChange={setViewMode}
-            ariaLabel="View mode"
-            variant="buttons"
-            size="sm"
-            iconOnly
-          />
-        </div>
-      </div>
-
-      {/* Share Prompt Banner */}
-      {shouldShowSharePrompt && (
-        <SharePromptBanner 
-          onShareClick={handleSharePromptClick}
-          onDismiss={handleDismissSharePrompt}
-        />
-      )}
-
-      {filteredGames.length === 0 ? (
-        <div className="empty-state">
-          {games.length === 0 ? (
-            <>
-              <div className="empty-icon"><FontAwesomeIcon icon={faGamepad} /></div>
-              <h2>No games yet</h2>
-              <p>Start building your collection by adding your first game!</p>
-              <Button
-                variant="primary"
-                size="lg"
-                icon={<FontAwesomeIcon icon={faPlus} />}
-                onClick={() => navigate('/search')}
-              >
-                Add Games
-              </Button>
-            </>
-          ) : (
-            <>
-              <div className="empty-icon"><FontAwesomeIcon icon={faMagnifyingGlass} /></div>
-              <h2>No matches found</h2>
-              <p>Try adjusting your search or filters.</p>
-            </>
+          {canWrite && (
+            <Button icon={<FontAwesomeIcon icon={faPlus} />} onClick={() => navigate('/search')}>Add<span> game</span></Button>
           )}
         </div>
-      ) : (
-        <>
-          <div className="results-info">
-            Showing {filteredGames.length} of {games.length} games
-          </div>
-          <div className={`games-${viewMode}`}>
-            {filteredGames.map(game => (
-              <GameCard 
-                key={game.id} 
-                game={game} 
-                viewMode={viewMode}
-                onDelete={() => handleDeleteGame(game.id)}
-                onEdit={() => setEditingGame(game)}
-                isOnline={isOnline}
-              />
-            ))}
-          </div>
-        </>
-      )}
+        {lookup ? (
+          <p>Check every copy, regardless of filters. Read-only.</p>
+        ) : source !== 'missing' && (
+          <p className="collection-counts">
+            <strong>{games.length} {games.length === 1 ? 'game' : 'games'}</strong>
+            <span>{games.length - switch2} Switch</span>
+            <span>{switch2} Switch 2</span>
+            <span>{games.filter(game => game.completed).length} completed</span>
+          </p>
+        )}
+      </header>
 
-      {editingGame && (
-        <EditGameModal
-          game={editingGame}
-          onClose={() => setEditingGame(null)}
-          onSave={handleEditGame}
-        />
-      )}
-      
-      {gameToDelete && (
-        <div className="modal-overlay" onClick={() => setGameToDelete(null)}>
-          <div className="delete-confirmation-modal" onClick={(e) => e.stopPropagation()}>
-            <header className="modal-header">
-              <h2>⚠️ Delete Game</h2>
-              <button onClick={() => setGameToDelete(null)} className="modal-close">✕</button>
-            </header>
-            <div className="modal-content">
-              <p>Are you sure you want to delete <strong>{gameToDelete.title}</strong> from your library?</p>
-              <p className="warning-text">This action cannot be undone.</p>
-            </div>
-            <div className="modal-actions">
-              <Button
-                variant="secondary"
-                size="md"
-                onClick={() => setGameToDelete(null)}
-              >
-                Cancel
-              </Button>
-              <Button
-                variant="danger"
-                size="md"
-                onClick={confirmDelete}
-              >
-                Delete Game
-              </Button>
-            </div>
-          </div>
+      {source !== 'fresh' && (isOnline || source === 'missing') && (
+        <div role="status" className="collection-notice">
+          {source === 'missing' ? 'No saved collection available. Connect to load your games.'
+            : 'Showing a saved copy. It may be out of date.'}
+          {isOnline && <Button variant="secondary" size="sm" onClick={() => setRetry(retry + 1)}>Refresh</Button>}
         </div>
       )}
+      {source !== 'missing' && games.length > 0 && (
+        <>
+          <div className="collection-tools">
+            <div className="collection-search">
+              <FontAwesomeIcon icon={faMagnifyingGlass} />
+              <input ref={input} type="search" value={query} onChange={e => setQuery(e.target.value)}
+                placeholder={lookup ? 'Check a title across all games' : 'Search my library'}
+                aria-label={lookup ? 'Check a title across all games' : 'Search my library'} />
+            </div>
+            {!lookup && (
+              <>
+                <Button variant="secondary" icon={<FontAwesomeIcon icon={faSliders} />}
+                  aria-controls="shelf-filters" aria-expanded={filtersOpen} onClick={() => setFiltersOpen(!filtersOpen)}>
+                  Filters{filterCount > 0 && ` (${filterCount})`}
+                </Button>
+                <select aria-label="Sort by" value={sortBy} onChange={e => change({ sortBy: e.target.value as Preferences['sortBy'] })}>
+                  {Object.entries(sortLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                </select>
+                <SegmentedControl options={views} value={viewMode} onChange={view => change({ viewMode: view })}
+                  ariaLabel="View mode" variant="buttons" size="sm" iconOnly />
+              </>
+            )}
+          </div>
+          {!lookup && (
+            <div className="collection-filters" id="shelf-filters" hidden={!filtersOpen}>
+              <label htmlFor="library-status">Status
+                <select id="library-status" value={status} onChange={e => setStatus(e.target.value as typeof status)}>
+                  <option value="all">All statuses</option>
+                  {Object.keys(statusIcons).map(label => <option key={label}>{label}</option>)}
+                </select>
+              </label>
+              <label htmlFor="library-platform">Platform
+                <select id="library-platform" value={filterPlatform} onChange={e => change({ filterPlatform: e.target.value as typeof filterPlatform })}>
+                  <option value="all">All platforms</option><option>Nintendo Switch</option><option>Nintendo Switch 2</option>
+                </select>
+              </label>
+              <label htmlFor="library-format">Format
+                <select id="library-format" value={filterFormat} onChange={e => change({ filterFormat: e.target.value as typeof filterFormat })}>
+                  <option value="all">All formats</option><option>Physical</option><option>Digital</option>
+                </select>
+              </label>
+              <label htmlFor="library-progress">Progress
+                <select id="library-progress" value={filterCompleted} onChange={e => change({ filterCompleted: e.target.value as typeof filterCompleted })}>
+                  <option value="all">All games</option><option value="completed">Completed</option><option value="not_completed">Unfinished</option>
+                </select>
+              </label>
+              <label htmlFor="library-favorites">Favorites
+                <select id="library-favorites" value={filterFavorite} onChange={e => change({ filterFavorite: e.target.value as typeof filterFavorite })}>
+                  <option value="all">All games</option><option value="favorites_only">Favorites only</option><option value="not_favorites">Not favorites</option>
+                </select>
+              </label>
+            </div>
+          )}
+          {showCounts && (
+            <div className="collection-results">
+              <span role="status">{results.length} of {games.length} games{lookup && ` · ${results.filter(g => g.status === 'Owned').length} marked Owned`}</span>
+              {!lookup && filterCount > 0 && <Button variant="link" onClick={clearFilters}>Clear filters</Button>}
+            </div>
+          )}
+        </>
+      )}
+      {canWrite && suggestSharing && games.length > 0 && (
+        <SharePromptBanner onShareClick={() => setSharing(true)} onDismiss={() => {
+          setSuggestSharing(false);
+          try { localStorage.setItem('dismissedSharePrompt', 'true'); }
+          catch (error) { logger.error('Could not save sharing preference', error); }
+        }} />
+      )}
+      {source !== 'missing' && results.length === 0 && (
+        <section className="collection-empty">
+          <FontAwesomeIcon icon={games.length ? faMagnifyingGlass : faGamepad} />
+          <h2>{games.length ? 'No matching games' : 'Your library is empty'}</h2>
+          <p>{source === 'cache' ? 'These results only include games saved on this device.'
+            : games.length ? 'Check the spelling or clear your search and filters.' : 'Add your first game to start your collection.'}</p>
+          {games.length > 0 && <Button variant="secondary" onClick={() => {
+            if (!lookup) clearFilters();
+            setQuery('');
+            input.current?.focus();
+          }}>Show all games</Button>}
+        </section>
+      )}
+      <div className={`shelf collection-${visibleView}`}>
+        {results.map(game => (
+          <GameCard key={game.id} game={game} view={visibleView} lookup={lookup} onManage={canWrite ? () => {
+            setDeleteError(false);
+            setAction({ mode: 'manage', game });
+          } : undefined} />
+        ))}
+      </div>
+
+      {canWrite && sharing && userId && (
+        <ShareLibraryModal userId={userId} onClose={() => setSharing(false)} onSharingEnabled={() => setSuggestSharing(false)} />
+      )}
+      {canWrite && action && (action.mode === 'edit' ? (
+        <EditGameModal game={action.game} onSave={edit} onClose={() => setAction(null)} />
+      ) : (
+        <ModalOverlay onClose={() => { if (!deleting) setAction(null); }} aria-labelledby="manage-title">
+          <div className="delete-confirmation-modal">
+            <header className="modal-header">
+              <h2 id="manage-title">{action.mode === 'delete' ? 'Delete game?' : action.game.title}</h2>
+              <button className="modal-close" aria-label="Close" disabled={deleting} onClick={() => setAction(null)}><FontAwesomeIcon icon={faXmark} /></button>
+            </header>
+            {action.mode === 'delete' ? (
+              <>
+                <div className="modal-content">
+                  <p>Remove <strong>{action.game.title}</strong> from your library? This cannot be undone.</p>
+                  {deleteError && <p className="warning-text" role="alert">Could not delete this game. Please try again.</p>}
+                </div>
+                <div className="modal-actions">
+                  <Button variant="secondary" disabled={deleting} onClick={() => setAction(null)}>Cancel</Button>
+                  <Button variant="danger" loading={deleting} onClick={() => remove(action.game)}>Delete game</Button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="modal-content">
+                  <p>{action.game.platform} · {action.game.format} · {action.game.status}</p>
+                  <GameDates game={action.game} />
+                </div>
+                <div className="modal-actions">
+                  <Button variant="secondary" icon={<FontAwesomeIcon icon={faTrash} />} onClick={() => setAction({ ...action, mode: 'delete' })}>Delete</Button>
+                  <Button icon={<FontAwesomeIcon icon={faPenToSquare} />} onClick={() => setAction({ ...action, mode: 'edit' })}>Edit game</Button>
+                </div>
+              </>
+            )}
+          </div>
+        </ModalOverlay>
+      ))}
+    </div>
+  );
+}
+
+function GameDates({ game }: { game: GameEntry }) {
+  return (
+    <div className="collection-dates">
+      {game.purchaseDate && <span><FontAwesomeIcon icon={faCartShopping} /> Purchased {game.purchaseDate}</span>}
+      {game.completedDate && <span><FontAwesomeIcon icon={faTrophy} /> Completed {game.completedDate}</span>}
     </div>
   );
 }
 
 interface GameCardProps {
   game: GameEntry;
-  viewMode: ViewMode;
-  onDelete: () => void;
-  onEdit: () => void;
-  isOnline: boolean;
+  view: Preferences['viewMode'];
+  lookup: boolean;
+  onManage?: () => void;
 }
 
-function GameCard({ game, viewMode, onDelete, onEdit, isOnline }: GameCardProps) {
-  const navigate = useNavigate();
-  const formatDate = (dateStr: string | undefined) => {
-    if (!dateStr) return null;
-    const date = new Date(dateStr);
-    return date.toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: 'numeric' });
-  };
-
-  const handleCardClick = (e: React.MouseEvent) => {
-    // Don't navigate if clicking on action buttons
-    const target = e.target as HTMLElement;
-    if (target.closest('.game-actions') || target.closest('.list-actions') || target.closest('.compact-actions')) {
-      return;
-    }
-    
-    // Prevent navigation when offline
-    if (!isOnline) {
-      alert('You are offline. Game details cannot be viewed in offline mode.');
-      return;
-    }
-    
-    // Navigate to full details page
-    navigate(`/game/${game.id}`);
-  };
-
-  // Compact view - minimal info in a row
-  if (viewMode === 'compact') {
-    return (
-      <article className="game-card compact" onClick={handleCardClick}>
-        <div className="compact-cover">
-          {game.coverUrl ? (
-            <img src={game.coverUrl} alt={game.title} />
-          ) : (
-            <div className="cover-placeholder-small"><FontAwesomeIcon icon={faGamepad} /></div>
-          )}
-          {game.isFavorite && (
-            <span className="badge-favorite small" role="img" aria-label="Favorite">
-              <FontAwesomeIcon icon={faStar} />
-            </span>
-          )}
-          {game.completed && (
-            <span className="badge-beaten small" role="img" aria-label="Beaten">
-              <FontAwesomeIcon icon={faTrophy} />
-            </span>
-          )}
-          {game.status && game.status !== 'Owned' && (
-            <span className={`badge-status small ${game.status.toLowerCase()}`} role="img" aria-label={game.status}>
-              {game.status === 'Wishlist' && <FontAwesomeIcon icon={faHeart} />}
-              {game.status === 'Borrowed' && <FontAwesomeIcon icon={faHandHoldingHand} />}
-              {game.status === 'Lent' && <FontAwesomeIcon icon={faHandshake} />}
-              {game.status === 'Sold' && <FontAwesomeIcon icon={faDollarSign} />}
-            </span>
-          )}
-        </div>
-        <div className="compact-info">
-          <h3 className="compact-title">{game.title}</h3>
-          <div className="compact-meta">
-            <span className={`platform-tag small ${game.platform === 'Nintendo Switch' ? 'switch' : 'switch2'}`}>
-              {game.platform === 'Nintendo Switch' ? 'Switch' : 'Switch 2'}
-            </span>
-            <span className={`format-tag small ${game.format.toLowerCase()}`}>
-              {game.format}
-            </span>
-          </div>
-        </div>
-        <div className="compact-actions">
-          <button onClick={onEdit} className="edit-btn" aria-label={`Edit ${game.title}`} disabled={!isOnline} title={!isOnline ? 'Editing not available offline' : undefined}><FontAwesomeIcon icon={faPenToSquare} /></button>
-          <button onClick={onDelete} className="delete-btn" aria-label={`Delete ${game.title}`} disabled={!isOnline} title={!isOnline ? 'Deleting not available offline' : undefined}><FontAwesomeIcon icon={faTrash} /></button>
-        </div>
-      </article>
-    );
-  }
-
-  // List view - horizontal card with more details
-  if (viewMode === 'list') {
-    return (
-      <article className="game-card list" onClick={handleCardClick}>
-        <div className="list-cover">
-          {game.coverUrl ? (
-            <img src={game.coverUrl} alt={game.title} />
-          ) : (
-            <div className="cover-placeholder">
-              <FontAwesomeIcon icon={faGamepad} />
-            </div>
-          )}
-          {game.isFavorite && (
-            <span className="badge-favorite" role="img" aria-label="Favorite">
-              <FontAwesomeIcon icon={faStar} />
-            </span>
-          )}
-          {game.completed && (
-            <span className="badge-beaten" role="img" aria-label="Beaten">
-              <FontAwesomeIcon icon={faTrophy} />
-            </span>
-          )}
-          {game.status && game.status !== 'Owned' && (
-            <span className={`badge-status ${game.status.toLowerCase()}`} role="img" aria-label={game.status}>
-              {game.status === 'Wishlist' && <FontAwesomeIcon icon={faHeart} />}
-              {game.status === 'Borrowed' && <FontAwesomeIcon icon={faHandHoldingHand} />}
-              {game.status === 'Lent' && <FontAwesomeIcon icon={faHandshake} />}
-              {game.status === 'Sold' && <FontAwesomeIcon icon={faDollarSign} />}
-              <span>{game.status}</span>
-            </span>
-          )}
-        </div>
-        <div className="list-info">
-          <h3 className="game-title">{game.title}</h3>
-          <div className="game-meta">
-            <span className={`platform-tag ${game.platform === 'Nintendo Switch' ? 'switch' : 'switch2'}`}>
-              {game.platform === 'Nintendo Switch' ? 'Switch' : 'Switch 2'}
-            </span>
-            <span className={`format-tag ${game.format.toLowerCase()}`}>
-              {game.format}
-            </span>
-          </div>
-          <div className="list-details">
-            {game.purchaseDate && (
-              <span className="date-info"><FontAwesomeIcon icon={faCartShopping} /> Purchased: {formatDate(game.purchaseDate)}</span>
-            )}
-            {game.completedDate && (
-              <span className="date-info"><FontAwesomeIcon icon={faTrophy} /> Completed: {formatDate(game.completedDate)}</span>
-            )}
-            {game.notes && (
-              <p className="list-notes">{game.notes}</p>
-            )}
-          </div>
-        </div>
-        <div className="list-actions">
-          <button onClick={onEdit} className="edit-btn" aria-label={`Edit ${game.title}`} disabled={!isOnline} title={!isOnline ? 'Editing not available offline' : undefined}><FontAwesomeIcon icon={faPenToSquare} /></button>
-          <button onClick={onDelete} className="delete-btn" aria-label={`Delete ${game.title}`} disabled={!isOnline} title={!isOnline ? 'Deleting not available offline' : undefined}><FontAwesomeIcon icon={faTrash} /></button>
-        </div>
-      </article>
-    );
-  }
-
-  // Grid view (default)
+function GameCard({ game, view, lookup, onManage }: GameCardProps) {
+  const [broken, setBroken] = useState<string>();
+  const cover = coverImageUrl(game.coverUrl);
+  const second = game.platform === 'Nintendo Switch 2';
   return (
-    <article className="game-card grid" onClick={handleCardClick}>
-      <div className="game-cover">
-        {game.coverUrl ? (
-          <img src={game.coverUrl} alt={game.title} />
-        ) : (
-          <div className="cover-placeholder">
-            <FontAwesomeIcon icon={faGamepad} />
-          </div>
-        )}
-        {game.isFavorite && (
-          <span className="badge-favorite" role="img" aria-label="Favorite">
-            <FontAwesomeIcon icon={faStar} />
-          </span>
-        )}
-        {game.completed && (
-          <span className="badge-beaten" role="img" aria-label="Beaten">
-            <FontAwesomeIcon icon={faTrophy} />
-          </span>
-        )}
-        {game.status && game.status !== 'Owned' && (
-          <span className={`badge-status ${game.status.toLowerCase()}`} role="img" aria-label={game.status}>
-            {game.status === 'Wishlist' && <FontAwesomeIcon icon={faHeart} />}
-            {game.status === 'Borrowed' && <FontAwesomeIcon icon={faHandHoldingHand} />}
-            {game.status === 'Lent' && <FontAwesomeIcon icon={faHandshake} />}
-            {game.status === 'Sold' && <FontAwesomeIcon icon={faDollarSign} />}
-            <span>{game.status}</span>
-          </span>
-        )}
-      </div>
-      <div className="game-info">
-        <h3 className="game-title">{game.title}</h3>
-        <div className="game-meta">
-          <span className={`platform-tag ${game.platform === 'Nintendo Switch' ? 'switch' : 'switch2'}`}>
-            {game.platform === 'Nintendo Switch' ? 'Switch' : 'Switch 2'}
-          </span>
-          <span className={`format-tag ${game.format.toLowerCase()}`}>
-            {game.format}
-          </span>
+    <article className="shelf-game">
+      <Link to={`/game/${game.id}`} state={{ fromLibrary: true, lookup }} className="shelf-link">
+        <div className="collection-cover">
+          {cover && broken !== cover ? (
+            <img src={cover} alt="" loading="lazy" onError={() => setBroken(cover)} />
+          ) : <FontAwesomeIcon icon={faGamepad} />}
         </div>
-        {(game.purchaseDate || game.completedDate) && (
-          <div className="game-dates">
-            {game.purchaseDate && (
-              <span className="date-info" title="Purchase Date">
-                <FontAwesomeIcon icon={faCartShopping} /> {formatDate(game.purchaseDate)}
-              </span>
-            )}
-            {game.completedDate && (
-              <span className="date-info" title="Completion Date">
-                <FontAwesomeIcon icon={faTrophy} /> {formatDate(game.completedDate)}
-              </span>
-            )}
+        <div className="collection-info">
+          <h2>{game.title}</h2>
+          <div className="shelf-meta">
+            <span className={second ? 'console-two' : 'console-one'}>{second ? 'Switch 2' : 'Switch'}</span>
+            <span><FontAwesomeIcon icon={game.format === 'Physical' ? faBox : faCloud} /> {game.format}</span>
           </div>
-        )}
-        <div className="game-actions">
-          <button 
-            onClick={onEdit} 
-            className="edit-btn"
-            aria-label={`Edit ${game.title}`}
-            disabled={!isOnline}
-            title={!isOnline ? 'Editing not available offline' : undefined}
-          >
-            <FontAwesomeIcon icon={faPenToSquare} />
-          </button>
-          <button 
-            onClick={onDelete} 
-            className="delete-btn"
-            aria-label={`Delete ${game.title}`}
-            disabled={!isOnline}
-            title={!isOnline ? 'Deleting not available offline' : undefined}
-          >
-            <FontAwesomeIcon icon={faTrash} />
-          </button>
+          <div className="shelf-markers">
+            <span className="collection-status" data-status={game.status}>
+              <FontAwesomeIcon icon={statusIcons[game.status]} /> {game.status}
+            </span>
+            {game.isFavorite && <span role="img" aria-label="Favorite" title="Favorite"><FontAwesomeIcon icon={faStar} /></span>}
+            {game.completed && <span role="img" aria-label="Completed" title="Completed"><FontAwesomeIcon icon={faTrophy} /></span>}
+          </div>
+          {view === 'list' && (
+            <>
+              <GameDates game={game} />
+              {game.notes && <p>{game.notes}</p>}
+            </>
+          )}
         </div>
-      </div>
+      </Link>
+      {onManage && (
+        <button className="shelf-manage" aria-label={`Manage ${game.title}`} aria-haspopup="dialog" onClick={onManage}>
+          <FontAwesomeIcon icon={faEllipsis} />
+        </button>
+      )}
     </article>
   );
 }
-
-

@@ -1,30 +1,16 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { 
-  enableSharing, 
-  disableSharing, 
-  updateSharePrivacy, 
-  updateDisplayName as updateDisplayNameDb,
-  getShareProfile,
-  getUserProfile
-} from '../services/database';
-import { useToast } from '../contexts/ToastContext';
-import { SegmentedControl } from './SegmentedControl';
-import { Button } from './Button';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { 
-  faLink, 
-  faUser, 
-  faGear, 
-  faCheck, 
-  faXmark, 
-  faPenToSquare, 
-  faClipboard, 
-  faLock, 
-  faEye 
-} from '@fortawesome/free-solid-svg-icons';
+import { faCheck, faClipboard, faEye, faLink, faXmark } from '@fortawesome/free-solid-svg-icons';
+import { useToast } from '../contexts/ToastContext';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import {
+  disableSharing, enableSharing, getShareProfile, getUserProfile, updateDisplayName, updateSharePrivacy,
+} from '../services/database';
 import type { ShareProfile } from '../types';
+import { ModalOverlay } from './ModalOverlay';
 import './AddGameModal.css';
+import '../pages/Friends.css';
 
 interface ShareLibraryModalProps {
   userId: string;
@@ -32,350 +18,194 @@ interface ShareLibraryModalProps {
   onSharingEnabled?: () => void;
 }
 
-export function ShareLibraryModal({ userId, onClose, onSharingEnabled }: ShareLibraryModalProps) {
+export function SocialAvatar({ name, src }: { name: string; src?: string }) {
+  return (
+    <span className="social-avatar" aria-hidden="true">
+      {Array.from(name.trim())[0]?.toUpperCase() || '?'}
+      {src && <img key={src} src={src} alt="" loading="lazy" referrerPolicy="no-referrer"
+        onError={event => { event.currentTarget.hidden = true; }} />}
+    </span>
+  );
+}
+
+export function ShareLibraryModal(props: ShareLibraryModalProps) {
+  const online = useOnlineStatus();
+  const { onClose } = props;
+  useEffect(() => {
+    if (!online) onClose();
+  }, [online, onClose]);
+  return online && <SharingSettings key={props.userId} {...props} />;
+}
+
+function SharingSettings({ userId, onClose, onSharingEnabled }: ShareLibraryModalProps) {
   const navigate = useNavigate();
   const toast = useToast();
-  const [shareProfile, setShareProfile] = useState<ShareProfile | null>(null);
-  const [displayName, setDisplayName] = useState('');
-  const [editingDisplayName, setEditingDisplayName] = useState(false);
-  const [savingDisplayName, setSavingDisplayName] = useState(false);
-  const [copySuccess, setCopySuccess] = useState(false);
-  const [isLoading, setIsLoading] = useState(true);
+  const panel = useRef<HTMLDivElement>(null);
+  const [profile, setProfile] = useState<ShareProfile | null>(null);
+  const [name, setName] = useState('');
+  const [draft, setDraft] = useState<string | null>(null);
+  const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const canRespond = () => navigator.onLine && panel.current?.isConnected;
 
-  // Load share profile and display name on mount
   useEffect(() => {
-    const loadData = async () => {
-      setIsLoading(true);
-      try {
-        const [profile, userProfile] = await Promise.all([
-          getShareProfile(userId),
-          getUserProfile(userId)
-        ]);
-        setShareProfile(profile);
-        if (userProfile) {
-          setDisplayName(userProfile.displayName);
-        }
-      } catch (error) {
-        console.error('Failed to load share data:', error);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-    loadData();
+    let current = true;
+    Promise.all([getShareProfile(userId, { throwOnError: true }), getUserProfile(userId)])
+      .then(([sharing, user]) => {
+        if (!current || !navigator.onLine) return;
+        setProfile(sharing);
+        setName(user?.displayName || '');
+        setState('ready');
+      })
+      .catch(() => {
+        if (current && navigator.onLine) setState('error');
+      });
+    return () => { current = false; };
   }, [userId]);
 
-  const handleToggleSharing = async () => {
+  const url = `${window.location.origin}${import.meta.env.BASE_URL}shared/${profile?.shareId}`;
+
+  async function saveProfile(setting: 'enabled' | 'showDisplayName' | 'showAvatar') {
+    if (busy || !canRespond()) return;
+    setBusy(true);
     try {
-      if (shareProfile?.enabled) {
-        const success = await disableSharing(userId);
-        if (success) {
-          setShareProfile(prev => prev ? { ...prev, enabled: false } : null);
-          toast.success('Sharing disabled', 'Your library is now private');
+      let updated: ShareProfile | null;
+      if (setting === 'enabled') {
+        if (profile?.enabled) {
+          updated = await disableSharing(userId) ? { ...profile, enabled: false } : null;
         } else {
-          toast.error('Failed to disable sharing', 'Please try again');
+          updated = await enableSharing(userId);
         }
       } else {
-        const newProfile = await enableSharing(userId);
-        if (newProfile) {
-          setShareProfile(newProfile);
-          onSharingEnabled?.();
-          toast.success('Sharing enabled!', 'Your share link is ready to use');
-        } else {
-          toast.error('Failed to enable sharing', 'Please try again');
-        }
+        if (!profile?.enabled) return;
+        updated = await updateSharePrivacy(userId, { [setting]: !profile[setting] });
       }
-    } catch (error) {
-      console.error('Failed to toggle sharing:', error);
-      toast.error('Something went wrong', 'Unable to update sharing settings');
+      if (!canRespond()) return;
+      if (!updated) throw new Error();
+      setProfile(updated);
+      if (setting === 'enabled') {
+        setCopied(false);
+        window.dispatchEvent(new Event('library-sharing-changed'));
+        if (updated.enabled) onSharingEnabled?.();
+        toast.success(updated.enabled ? 'Sharing enabled' : 'Your library is now private');
+      } else {
+        toast.success('Privacy settings updated');
+      }
+    } catch {
+      if (canRespond()) toast.error('Unable to update sharing settings. Please try again.');
+    } finally {
+      if (canRespond()) setBusy(false);
     }
-  };
+  }
 
-  const getShareUrl = () => {
-    if (!shareProfile) return '';
-    const baseUrl = window.location.origin + import.meta.env.BASE_URL;
-    return `${baseUrl}shared/${shareProfile.shareId}`;
-  };
+  async function saveName(event: React.FormEvent) {
+    event.preventDefault();
+    if (!canRespond() || busy || !draft?.trim()) return;
+    setBusy(true);
+    try {
+      const saved = await updateDisplayName(userId, draft.trim());
+      if (!canRespond()) return;
+      if (!saved) throw new Error();
+      setName(draft.trim());
+      setDraft(null);
+      toast.success('Display name updated');
+    } catch {
+      if (canRespond()) toast.error('Unable to update display name. Please try again.');
+    } finally {
+      if (canRespond()) setBusy(false);
+    }
+  }
 
-  const handleCopyLink = async () => {
-    const url = getShareUrl();
+  async function copyLink() {
+    if (!canRespond()) return;
     try {
       await navigator.clipboard.writeText(url);
-      setCopySuccess(true);
-      toast.success('Link copied!', 'Share it with your friends');
-      setTimeout(() => setCopySuccess(false), 2000);
-    } catch (error) {
-      console.error('Failed to copy link:', error);
-      toast.error('Failed to copy link', 'Please try again');
+      if (canRespond()) setCopied(true);
+    } catch {
+      if (canRespond()) toast.error('Select and copy the link manually.');
     }
-  };
-
-  const handleSaveDisplayName = async () => {
-    if (!displayName.trim()) return;
-    setSavingDisplayName(true);
-    try {
-      const success = await updateDisplayNameDb(userId, displayName.trim());
-      if (success) {
-        setEditingDisplayName(false);
-        toast.success('Display name updated');
-      } else {
-        toast.error('Failed to update display name', 'Please try again');
-      }
-    } catch (error) {
-      console.error('Failed to update display name:', error);
-      toast.error('Failed to update display name', 'Please try again');
-    } finally {
-      setSavingDisplayName(false);
-    }
-  };
-
-  const handleToggleShowName = async () => {
-    if (!shareProfile) return;
-    try {
-      const updated = await updateSharePrivacy(userId, { 
-        showDisplayName: !shareProfile.showDisplayName 
-      });
-      if (updated) {
-        setShareProfile(updated);
-        toast.success('Privacy settings updated');
-      } else {
-        toast.error('Failed to update privacy settings', 'Please try again');
-      }
-    } catch (error) {
-      console.error('Failed to toggle show name:', error);
-      toast.error('Failed to update privacy settings', 'Please try again');
-    }
-  };
-
-  const handleToggleShowAvatar = async () => {
-    if (!shareProfile) return;
-    try {
-      const updated = await updateSharePrivacy(userId, { 
-        showAvatar: !shareProfile.showAvatar 
-      });
-      if (updated) {
-        setShareProfile(updated);
-        toast.success('Privacy settings updated');
-      } else {
-        toast.error('Failed to update privacy settings', 'Please try again');
-      }
-    } catch (error) {
-      console.error('Failed to toggle show avatar:', error);
-      toast.error('Failed to update privacy settings', 'Please try again');
-    }
-  };
-
-  const handlePreview = () => {
-    if (shareProfile?.shareId) {
-      navigate(`/shared/${shareProfile.shareId}`);
-      onClose();
-    }
-  };
-
-  if (isLoading) {
-    return (
-      <div className="modal-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
-        <div className="modal add-game-modal" onClick={e => e.stopPropagation()}>
-          <header className="modal-header">
-            <h2 id="share-modal-title"><FontAwesomeIcon icon={faLink} /> Share Your Library</h2>
-            <button onClick={onClose} className="modal-close" aria-label="Close">
-              ✕
-            </button>
-          </header>
-          <div style={{ padding: '2rem', textAlign: 'center' }}>
-            <div className="loading-spinner" aria-label="Loading" />
-          </div>
-        </div>
-      </div>
-    );
   }
 
   return (
-    <div className="modal-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-labelledby="share-modal-title">
-      <div className="modal add-game-modal" onClick={e => e.stopPropagation()} style={{ maxWidth: '600px' }}>
+    <ModalOverlay onClose={onClose} aria-labelledby="share-modal-title">
+      <div className="modal social-dialog" ref={panel}>
         <header className="modal-header">
-          <h2 id="share-modal-title"><FontAwesomeIcon icon={faLink} /> Share Your Library</h2>
-          <button onClick={onClose} className="modal-close" aria-label="Close">
-            ✕
-          </button>
+          <h2 id="share-modal-title"><FontAwesomeIcon icon={faLink} /> Share your library</h2>
+          <button onClick={onClose} className="modal-close" aria-label="Close"><FontAwesomeIcon icon={faXmark} /></button>
         </header>
-        
-        <div className="modal-form" style={{ maxHeight: '70vh', overflowY: 'auto' }}>
-          <p style={{ marginBottom: '1.5rem', color: 'var(--text-secondary)' }}>
-            Share your collection with friends or compare libraries
-          </p>
-          
-          {/* Profile Settings */}
-          <div className="form-group">
-            <label><FontAwesomeIcon icon={faUser} /> Display Name</label>
-            <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
-              {editingDisplayName ? (
+        <div className="modal-form">
+          {state === 'loading' && <p role="status">Loading sharing settings…</p>}
+          {state === 'error' && <p role="alert">Unable to load sharing settings. Close and try again.</p>}
+          {state === 'ready' && (
+            <>
+              <div className="social-dialog-row">
+                <strong>{profile?.enabled ? 'Sharing is on' : 'Your library is private'}</strong>
+                <button className={`social-button ${!profile?.enabled ? 'social-primary' : ''}`} disabled={busy}
+                  onClick={() => saveProfile('enabled')} aria-describedby="share-help">
+                  {profile?.enabled ? 'Stop sharing' : 'Enable sharing'}
+                </button>
+              </div>
+              <p id="share-help">
+                Anyone with your link can view your games, follow you and compare libraries.
+                {!profile && ' Your display name and avatar are shown by default.'}
+              </p>
+              {profile?.enabled && (
                 <>
-                  <input
-                    type="text"
-                    value={displayName}
-                    onChange={(e) => setDisplayName(e.target.value)}
-                    placeholder="Your display name"
-                    style={{ flex: 1 }}
-                  />
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={handleSaveDisplayName}
-                    disabled={savingDisplayName || !displayName.trim()}
-                    loading={savingDisplayName}
-                    icon={<FontAwesomeIcon icon={faCheck} />}
-                  />
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => setEditingDisplayName(false)}
-                    icon={<FontAwesomeIcon icon={faXmark} />}
-                  />
-                </>
-              ) : (
-                <>
-                  <span style={{ flex: 1, fontWeight: '500' }}>{displayName || 'Not set'}</span>
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    icon={<FontAwesomeIcon icon={faPenToSquare} />}
-                    onClick={() => setEditingDisplayName(true)}
-                  >
-                    Edit
-                  </Button>
-                </>
-              )}
-            </div>
-          </div>
-          
-          {/* Sharing Settings */}
-          <div className="form-group">
-            <label><FontAwesomeIcon icon={faGear} /> Library Sharing</label>
-            <div style={{ marginBottom: '1rem' }}>
-              <SegmentedControl
-                options={[
-                  { value: 'off', label: 'OFF' },
-                  { value: 'on', label: 'ON' },
-                ]}
-                value={shareProfile?.enabled ? 'on' : 'off'}
-                onChange={(value) => {
-                  if ((value === 'on' && !shareProfile?.enabled) || (value === 'off' && shareProfile?.enabled)) {
-                    handleToggleSharing();
-                  }
-                }}
-                ariaLabel="Library sharing toggle"
-                variant="buttons"
-                fullWidth
-                size="lg"
-              />
-            </div>
-            
-            {shareProfile?.enabled && (
-              <>
-                <div style={{ marginBottom: '1rem' }}>
-                  <label style={{ fontSize: '0.875rem', marginBottom: '0.25rem', display: 'block' }}>
-                    Share Link
-                  </label>
-                  <div style={{ display: 'flex', gap: '0.5rem' }}>
-                    <input
-                      type="text"
-                      value={getShareUrl()}
-                      readOnly
-                      style={{ flex: 1 }}
-                      onClick={(e) => (e.target as HTMLInputElement).select()}
-                    />
-                    <Button
-                      variant="primary"
-                      size="md"
-                      icon={<FontAwesomeIcon icon={copySuccess ? faCheck : faClipboard} />}
-                      onClick={handleCopyLink}
-                    >
-                      {copySuccess ? 'Copied!' : 'Copy'}
-                    </Button>
+                  <div className="form-group">
+                    <label htmlFor="share-link">Share link</label>
+                    <div className="social-dialog-row">
+                      <input id="share-link" value={url} readOnly onFocus={event => event.currentTarget.select()} />
+                      <button className="social-button social-primary" onClick={copyLink} disabled={busy}>
+                        <FontAwesomeIcon icon={copied ? faCheck : faClipboard} /> {copied ? 'Copied' : 'Copy'}
+                      </button>
+                    </div>
                   </div>
-                </div>
-                
-                {/* Privacy Settings */}
-                <div style={{ 
-                  padding: '1rem', 
-                  backgroundColor: 'var(--surface-alt)', 
-                  borderRadius: '0.5rem',
-                  marginBottom: '1rem'
-                }}>
-                  <h4 style={{ 
-                    fontSize: '0.875rem', 
-                    fontWeight: '600', 
-                    marginBottom: '1rem',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '0.5rem'
-                  }}>
-                    <FontAwesomeIcon icon={faLock} /> Privacy Settings
-                  </h4>
-                  
-                  <div style={{ marginBottom: '0.75rem' }}>
-                    <label style={{ fontSize: '0.875rem', marginBottom: '0.5rem', display: 'block', fontWeight: '500' }}>
+                  <fieldset disabled={busy}>
+                    <legend>Privacy</legend>
+                    <label className="social-privacy" htmlFor="show-name">
+                      <input type="checkbox" id="show-name" checked={profile.showDisplayName} onChange={() => saveProfile('showDisplayName')} />
                       Show my display name
                     </label>
-                    <SegmentedControl
-                      options={[
-                        { value: 'off', label: 'OFF' },
-                        { value: 'on', label: 'ON' },
-                      ]}
-                      value={shareProfile?.showDisplayName ? 'on' : 'off'}
-                      onChange={(value) => {
-                        if ((value === 'on' && !shareProfile?.showDisplayName) || (value === 'off' && shareProfile?.showDisplayName)) {
-                          handleToggleShowName();
-                        }
-                      }}
-                      ariaLabel="Show display name toggle"
-                      variant="buttons"
-                      fullWidth
-                    />
-                  </div>
-                  
-                  <div>
-                    <label style={{ fontSize: '0.875rem', marginBottom: '0.5rem', display: 'block', fontWeight: '500' }}>
+                    <label className="social-privacy" htmlFor="show-avatar">
+                      <input type="checkbox" id="show-avatar" checked={profile.showAvatar} onChange={() => saveProfile('showAvatar')} />
                       Show my avatar
                     </label>
-                    <SegmentedControl
-                      options={[
-                        { value: 'off', label: 'OFF' },
-                        { value: 'on', label: 'ON' },
-                      ]}
-                      value={shareProfile?.showAvatar ? 'on' : 'off'}
-                      onChange={(value) => {
-                        if ((value === 'on' && !shareProfile?.showAvatar) || (value === 'off' && shareProfile?.showAvatar)) {
-                          handleToggleShowAvatar();
-                        }
-                      }}
-                      ariaLabel="Show avatar toggle"
-                      variant="buttons"
-                      fullWidth
-                    />
-                  </div>
+                  </fieldset>
+                </>
+              )}
+              {draft === null ? (
+                <div className="social-dialog-row">
+                  <strong>Display name: {name || 'Not set'}</strong>
+                  <button className="social-button" disabled={busy} onClick={() => setDraft(name)}>Edit name</button>
                 </div>
-                
-                <Button
-                  variant="primary"
-                  size="md"
-                  icon={<FontAwesomeIcon icon={faEye} />}
-                  onClick={handlePreview}
-                  fullWidth
-                >
-                  Preview Shared Library
-                </Button>
-              </>
-            )}
-          </div>
+              ) : (
+                <form className="form-group" onSubmit={saveName}>
+                  <label htmlFor="share-name">Display name *</label>
+                  <input id="share-name" autoFocus value={draft} onChange={event => setDraft(event.target.value)}
+                    required aria-required="true" pattern=".*\S.*" title="Enter a name, not just spaces" disabled={busy} />
+                  <div className="social-actions">
+                    <button className="social-button" type="button" disabled={busy} onClick={() => setDraft(null)}>Cancel</button>
+                    <button className="social-button social-primary" disabled={busy}>Save name</button>
+                  </div>
+                </form>
+              )}
+            </>
+          )}
         </div>
-
         <div className="modal-actions">
-          <Button variant="secondary" size="md" onClick={onClose}>
-            Close
-          </Button>
+          <button className="btn-cancel" onClick={onClose}>Close</button>
+          {profile?.enabled && (
+            <button className="btn-submit" disabled={busy} onClick={() => {
+              if (!canRespond()) return;
+              navigate(`/shared/${profile.shareId}`);
+              onClose();
+            }}>
+              <FontAwesomeIcon icon={faEye} /> Preview library
+            </button>
+          )}
         </div>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }
