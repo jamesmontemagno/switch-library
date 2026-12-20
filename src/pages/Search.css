@@ -17,7 +17,7 @@
 }
 
 .catalog-header {
-  margin-bottom: var(--catalog-space);
+  margin-bottom: clamp(1rem, 2vw, 1.5rem);
 }
 
 .catalog-header h1 {
@@ -139,7 +139,7 @@
 }
 
 .catalog-toolbar {
-  margin-top: 1.25rem;
+  margin-top: 1rem;
   align-items: flex-end;
   justify-content: flex-end;
 }
@@ -170,6 +170,14 @@
   cursor: pointer;
 }
 
+@media (min-width: 22.5rem) {
+  .catalog-toolbar > .catalog-field {
+    flex-direction: row;
+    align-items: center;
+    gap: 0.5rem;
+  }
+}
+
 .catalog-filter-toggle {
   display: none;
 }
@@ -177,11 +185,11 @@
 .catalog-results,
 .catalog-notice,
 .catalog-loading {
-  margin-top: var(--catalog-space);
+  margin-top: 1.25rem;
 }
 
 .catalog-summary {
-  margin-bottom: 1.125rem;
+  margin-bottom: 1rem;
 }
 
 .catalog-summary h2 {
@@ -587,7 +595,6 @@
 
   .catalog-toolbar {
     justify-content: space-between;
-    margin-top: 1rem;
   }
 
   .catalog-toolbar > .catalog-field {

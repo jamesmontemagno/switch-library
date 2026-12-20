@@ -309,7 +309,7 @@ export function GameCatalog({ children, upcoming = false }: { children: ReactNod
       <div className="game-catalog">
         <header className="catalog-header">
           <div>
-            <p className="eyebrow">{upcoming ? 'Release calendar' : 'Nintendo Switch & Switch 2'}</p>
+            <p className="eyebrow">{upcoming ? 'Release calendar' : 'Switch & Switch 2'}</p>
             <h1>{upcoming ? 'Upcoming releases' : 'Find games'}</h1>
           </div>
           {upcoming ? (
@@ -704,7 +704,7 @@ export function Search() {
     <GameCatalog>
       <SearchBar query={query} onSearch={value => {
         if (value !== query || mode !== 'search') setParams(value ? { query: value } : {});
-        setSearchId(id => id + 1);
+        else setSearchId(id => id + 1);
       }} />
       <div className="catalog-toolbar">
         <div className="catalog-modes">
