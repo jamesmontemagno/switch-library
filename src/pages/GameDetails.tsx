@@ -5,6 +5,7 @@ import { useSEO } from '../hooks/useSEO';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import type { GameEntry } from '../types';
 import { loadGames, saveGame } from '../services/database';
+import { loadCachedLibraryData } from '../services/offlineCache';
 import { getGameById, getGenres, getDevelopers, getPublishers, mapIdsToNames, getRegionName } from '../services/thegamesdb';
 import type { TheGamesDBGame } from '../services/thegamesdb';
 import { EditGameModal } from '../components/EditGameModal';
@@ -37,34 +38,33 @@ export function GameDetails() {
   });
 
   useEffect(() => {
+    let active = true;
+
     async function fetchGameDetails() {
       if (!user || !id) {
         setIsLoading(false);
         return;
       }
 
-      // When offline, redirect back to library since we can't fetch additional details
-      if (!isOnline) {
-        alert('You are offline. Game details cannot be loaded in offline mode. Returning to library.');
-        navigate('/library');
-        return;
-      }
+      setIsLoading(true);
+      setGame(null);
+      setApiData(null);
+      setGenreNames([]);
+      setDeveloperNames([]);
+      setPublisherNames([]);
 
       try {
-        // Load the game from our database
-        const userGames = await loadGames(user.id);
+        const userGames = isOnline ? await loadGames(user.id) : loadCachedLibraryData(user.id) ?? [];
+        if (!active) return;
         const foundGame = userGames.find(g => g.id === id);
-        
-        if (!foundGame) {
-          navigate('/library');
-          return;
-        }
+        if (!foundGame) return;
 
         setGame(foundGame);
 
         // If we have a TheGamesDB ID, fetch additional details
-        if (foundGame.thegamesdbId) {
+        if (isOnline && foundGame.thegamesdbId) {
           const gameData = await getGameById(foundGame.thegamesdbId);
+          if (!active) return;
           console.log('API Data:', gameData);
           setApiData(gameData);
           
@@ -75,18 +75,18 @@ export function GameDetails() {
               getDevelopers(),
               getPublishers()
             ]);
-            
+            if (!active) return;
             setGenreNames(mapIdsToNames(gameData.genres, genres));
             setDeveloperNames(mapIdsToNames(gameData.developers, developers));
             setPublisherNames(mapIdsToNames(gameData.publishers, publishers));
             
             // If we don't have a cover URL yet and boxart is available, save it
-            if (!foundGame.coverUrl && gameData.boxart) {
+            if (navigator.onLine && !foundGame.coverUrl && gameData.boxart) {
               const coverUrl = gameData.boxart.thumb || gameData.boxart.small || gameData.boxart.medium || gameData.boxart.original;
               if (coverUrl) {
                 const updatedGame = { ...foundGame, coverUrl };
                 await saveGame(updatedGame);
-                setGame(updatedGame);
+                if (active) setGame(updatedGame);
               }
             }
           }
@@ -94,13 +94,13 @@ export function GameDetails() {
       } catch (error) {
         console.error('Failed to load game details:', error);
       } finally {
-        setIsLoading(false);
+        if (active) setIsLoading(false);
       }
     }
 
     fetchGameDetails();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [id, user, navigate]); // isOnline intentionally omitted - we check it at runtime but don't want to refetch on status changes
+    return () => { active = false; };
+  }, [id, user, isOnline]);
 
   const handleEditGame = async (updatedGame: GameEntry) => {
     // Prevent editing when offline
@@ -150,7 +150,8 @@ export function GameDetails() {
     return (
       <div className="game-details">
         <div className="error-state">
-          <h2>Game not found</h2>
+          <h1>Game not found</h1>
+          {!isOnline && <p>This game is not in your saved collection. Connect to the internet to load it.</p>}
           <button onClick={() => navigate('/library')} className="btn-primary">
             Back to Library
           </button>
@@ -165,10 +166,12 @@ export function GameDetails() {
         <button onClick={() => navigate('/library')} className="back-button">
           ← Back to Library
         </button>
-        <button onClick={() => setEditingGame(game)} className="edit-button">
+        <button onClick={() => setEditingGame(game)} className="edit-button" disabled={!isOnline}>
           <FontAwesomeIcon icon={faPenToSquare} /> Edit Game
         </button>
       </div>
+
+      {!isOnline && <p role="status">Offline: showing saved collection details, which may be out of date. Additional game information is unavailable.</p>}
 
       <div className="details-content">
         <div className="details-hero">
@@ -214,7 +217,7 @@ export function GameDetails() {
               </div>
             )}
 
-            <div className="hero-actions">
+            {isOnline && <div className="hero-actions">
               <a
                 href={getAmazonSearchUrl(game.title)}
                 target="_blank"
@@ -223,7 +226,7 @@ export function GameDetails() {
               >
                 <FontAwesomeIcon icon={faShoppingCart} /> Buy on Amazon
               </a>
-            </div>
+            </div>}
           </div>
         </div>
 
@@ -400,7 +403,7 @@ export function GameDetails() {
           )}
 
           {/* Game Recommendations - show if we have a TheGamesDB ID */}
-          {game.thegamesdbId && (
+          {isOnline && game.thegamesdbId && (
             <GameRecommendations 
               gameId={game.thegamesdbId} 
               gameTitle={game.title} 

@@ -27,7 +27,7 @@ A web app for tracking your Nintendo Switch and Nintendo Switch 2 game collectio
 
 This app is a full Progressive Web App with:
 - ✅ **Offline Support** - Service worker caches static assets and API responses
-- ✅ **Offline Mode** - View cached library and friends when offline (editing/adding disabled)
+- ✅ **Offline Mode** - View cached library entries, their collection details, and friends when offline (editing/adding disabled). Cached data may be out of date and is cleared on sign-out.
 - ✅ **Installable** - Add to home screen on mobile and desktop
 - ✅ **Auto-Update Prompts** - Get notified when new versions are available
 - ✅ **Network Status Detection** - Visual indicators for online/offline state

@@ -3,6 +3,7 @@ import type { User, AuthState } from '../types';
 import { AuthContext } from './AuthContextType';
 import { supabase, isSupabaseConfigured } from '../services/supabase';
 import { logger } from '../services/logger';
+import { clearOfflineCache } from '../services/offlineCache';
 
 const STORAGE_KEY = 'switch-library-auth';
 
@@ -134,11 +135,12 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
     // Listen for auth state changes (Supabase)
     if (useSupabase) {
-      const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
+      const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
         if (session?.user) {
           const user = await mapSupabaseUser(session.user);
           dispatch({ type: 'LOGIN_SUCCESS', payload: user });
         } else {
+          if (event === 'SIGNED_OUT') clearOfflineCache();
           dispatch({ type: 'LOGOUT' });
         }
       });
@@ -298,6 +300,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       await supabase.auth.signOut();
     }
     localStorage.removeItem(STORAGE_KEY);
+    clearOfflineCache();
     dispatch({ type: 'LOGOUT' });
   };
 

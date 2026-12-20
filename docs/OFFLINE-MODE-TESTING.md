@@ -8,6 +8,7 @@ This document provides a comprehensive testing guide for the offline mode functi
 
 ### ✅ Cached Data Viewing
 - **Library Page**: View all games in your collection (loaded from cache)
+- **Game Details**: Open saved collection details from the library; online metadata and recommendations are unavailable
 - **Friends Page**: View following and followers lists (loaded from cache)
 - **Navigation**: Navigate between Library and Friends pages
 - **Theme Switching**: Light/dark mode toggle continues to work
@@ -17,7 +18,6 @@ This document provides a comprehensive testing guide for the offline mode functi
 - **Add Games**: Cannot add new games to library
 - **Edit Games**: Cannot edit game details
 - **Delete Games**: Cannot remove games from library
-- **Game Details**: Cannot view detailed game information
 - **Friend Management**: Cannot add, edit, or remove friends
 - **Library Sharing**: Cannot modify sharing settings
 - **Compare Libraries**: Cannot compare with friends' libraries
@@ -56,7 +56,8 @@ This document provides a comprehensive testing guide for the offline mode functi
 - Cached games display correctly
 - All buttons show disabled state with tooltips
 - Clicking buttons shows alert: "You are offline. [Action] is not available in offline mode."
-- Clicking game card shows: "You are offline. Game details cannot be viewed in offline mode."
+- Clicking a game opens its saved collection details, with a stale-data notice and editing disabled.
+- A game that is not in the saved collection shows an offline unavailable message.
 
 #### 3. Test Friends Page Offline
 
@@ -125,7 +126,7 @@ This document provides a comprehensive testing guide for the offline mode functi
 - [ ] All add/edit/delete buttons disabled when offline
 - [ ] Disabled buttons show appropriate tooltips
 - [ ] Alert messages are user-friendly and informative
-- [ ] Navigation to detail pages blocked when offline
+- [ ] Cached collection details open offline and editing remains disabled
 - [ ] Search functionality completely disabled offline
 - [ ] Sharing settings disabled offline
 
@@ -170,7 +171,7 @@ This document provides a comprehensive testing guide for the offline mode functi
 - `src/pages/Friends.tsx` - Offline support in friends view
 - `src/pages/Search.tsx` - Disabled when offline
 - `src/pages/Settings.tsx` - Limited functionality offline
-- `src/pages/GameDetails.tsx` - Blocked when offline
+- `src/pages/GameDetails.tsx` - Read-only cached collection details when offline
 - `src/components/NetworkStatus.tsx` - Offline warning banner
 
 ### Caching Strategy

@@ -1,5 +1,5 @@
-import { useState, useEffect, useCallback } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useState, useEffect } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { usePreferences } from '../hooks/usePreferences';
 import { useSEO } from '../hooks/useSEO';
@@ -78,65 +78,67 @@ export function Library() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterPlatform, filterFormat, filterCompleted, filterFavorite, sortBy, viewMode]);
 
-  // Load games on mount
-  const fetchGames = useCallback(async () => {
-    if (!user) return;
-    logger.info('Fetching library games', { userId: user.id });
-    
-    // Load from cache immediately for instant display
-    const cachedGames = loadCachedLibraryData(user.id);
-    if (cachedGames) {
-      setGames(cachedGames);
-      setIsLoading(false);
-      logger.info('Library data loaded from cache instantly', { gamesCount: cachedGames.length });
-    } else {
-      setIsLoading(true);
-    }
-    
-    try {
-      if (isOnline) {
-        // Online: fetch fresh data from database and update cache
-        const [userGames, userShareProfile] = await Promise.all([
-          loadGames(user.id),
-          getShareProfile(user.id)
-        ]);
-        setGames(userGames);
-        setShareProfile(userShareProfile);
-        
-        // Cache for offline use and future instant loads
-        cacheLibraryData(user.id, userGames);
-        
-        logger.info('Library data refreshed from database', { 
-          gamesCount: userGames.length, 
-          hasShareProfile: !!userShareProfile 
-        });
-      } else {
-        // Offline: we already loaded from cache above
-        if (!cachedGames) {
-          logger.info('No cached library data available');
-          setGames([]);
-        }
-        // Don't fetch share profile when offline
-        setShareProfile(null);
-      }
-    } catch (error) {
-      console.error('Failed to load games:', error);
-      // If we didn't have cache and there's an error, try loading from cache one more time
-      if (!cachedGames) {
-        const fallbackCachedGames = loadCachedLibraryData(user.id);
-        if (fallbackCachedGames) {
-          setGames(fallbackCachedGames);
-        }
-      }
-    } finally {
-      setIsLoading(false);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user]); // isOnline intentionally omitted - we check it at runtime but don't want to refetch on status changes
-
+  // Load games and refresh when connectivity changes
   useEffect(() => {
+    let active = true;
+    const fetchGames = async () => {
+      if (!user) return;
+      logger.info('Fetching library games', { userId: user.id });
+
+      // Load from cache immediately for instant display
+      const cachedGames = loadCachedLibraryData(user.id);
+      if (cachedGames) {
+        setGames(cachedGames);
+        setIsLoading(false);
+        logger.info('Library data loaded from cache instantly', { gamesCount: cachedGames.length });
+      } else {
+        setIsLoading(true);
+      }
+
+      try {
+        if (isOnline) {
+          // Online: fetch fresh data from database and update cache
+          const [userGames, userShareProfile] = await Promise.all([
+            loadGames(user.id),
+            getShareProfile(user.id)
+          ]);
+          if (!active) return;
+          setGames(userGames);
+          setShareProfile(userShareProfile);
+
+          // Cache for offline use and future instant loads
+          cacheLibraryData(user.id, userGames);
+
+          logger.info('Library data refreshed from database', {
+            gamesCount: userGames.length,
+            hasShareProfile: !!userShareProfile
+          });
+        } else {
+          // Offline: we already loaded from cache above
+          if (!cachedGames) {
+            logger.info('No cached library data available');
+            setGames([]);
+          }
+          // Don't fetch share profile when offline
+          setShareProfile(null);
+        }
+      } catch (error) {
+        if (!active) return;
+        console.error('Failed to load games:', error);
+        // If we didn't have cache and there's an error, try loading from cache one more time
+        if (!cachedGames) {
+          const fallbackCachedGames = loadCachedLibraryData(user.id);
+          if (fallbackCachedGames) {
+            setGames(fallbackCachedGames);
+          }
+        }
+      } finally {
+        if (active) setIsLoading(false);
+      }
+    };
     fetchGames();
-  }, [fetchGames]);
+    return () => { active = false; };
+  }, [user, isOnline]);
 
   const filteredGames = games
     .filter(game => {
@@ -262,7 +264,7 @@ export function Library() {
   // 1. User has at least one game
   // 2. Sharing is not enabled
   // 3. User hasn't dismissed the prompt
-  const shouldShowSharePrompt = games.length > 0 && !shareProfile?.enabled && !dismissedSharePrompt;
+  const shouldShowSharePrompt = isOnline && games.length > 0 && !shareProfile?.enabled && !dismissedSharePrompt;
 
   const stats = {
     total: games.length,
@@ -329,6 +331,10 @@ export function Library() {
           </Button>
         </div>
       </header>
+
+      {!isOnline && (
+        <p role="status">Offline: showing your saved collection. It may be out of date.</p>
+      )}
 
       {/* Share Library Modal */}
       {showSharePanel && user && (
@@ -462,16 +468,18 @@ export function Library() {
           {games.length === 0 ? (
             <>
               <div className="empty-icon"><FontAwesomeIcon icon={faGamepad} /></div>
-              <h2>No games yet</h2>
-              <p>Start building your collection by adding your first game!</p>
-              <Button
-                variant="primary"
-                size="lg"
-                icon={<FontAwesomeIcon icon={faPlus} />}
-                onClick={() => navigate('/search')}
-              >
-                Add Games
-              </Button>
+              <h2>{isOnline ? 'No games yet' : 'No saved games available'}</h2>
+              <p>{isOnline ? 'Start building your collection by adding your first game!' : 'Connect to the internet to load your collection.'}</p>
+              {isOnline && (
+                <Button
+                  variant="primary"
+                  size="lg"
+                  icon={<FontAwesomeIcon icon={faPlus} />}
+                  onClick={() => navigate('/search')}
+                >
+                  Add Games
+                </Button>
+              )}
             </>
           ) : (
             <>
@@ -566,12 +574,6 @@ function GameCard({ game, viewMode, onDelete, onEdit, isOnline }: GameCardProps)
       return;
     }
     
-    // Prevent navigation when offline
-    if (!isOnline) {
-      alert('You are offline. Game details cannot be viewed in offline mode.');
-      return;
-    }
-    
     // Navigate to full details page
     navigate(`/game/${game.id}`);
   };
@@ -606,7 +608,7 @@ function GameCard({ game, viewMode, onDelete, onEdit, isOnline }: GameCardProps)
           )}
         </div>
         <div className="compact-info">
-          <h3 className="compact-title">{game.title}</h3>
+          <h3 className="compact-title"><Link to={`/game/${game.id}`} onClick={e => e.stopPropagation()}>{game.title}</Link></h3>
           <div className="compact-meta">
             <span className={`platform-tag small ${game.platform === 'Nintendo Switch' ? 'switch' : 'switch2'}`}>
               {game.platform === 'Nintendo Switch' ? 'Switch' : 'Switch 2'}
@@ -657,7 +659,7 @@ function GameCard({ game, viewMode, onDelete, onEdit, isOnline }: GameCardProps)
           )}
         </div>
         <div className="list-info">
-          <h3 className="game-title">{game.title}</h3>
+          <h3 className="game-title"><Link to={`/game/${game.id}`} onClick={e => e.stopPropagation()}>{game.title}</Link></h3>
           <div className="game-meta">
             <span className={`platform-tag ${game.platform === 'Nintendo Switch' ? 'switch' : 'switch2'}`}>
               {game.platform === 'Nintendo Switch' ? 'Switch' : 'Switch 2'}
@@ -718,7 +720,7 @@ function GameCard({ game, viewMode, onDelete, onEdit, isOnline }: GameCardProps)
         )}
       </div>
       <div className="game-info">
-        <h3 className="game-title">{game.title}</h3>
+        <h3 className="game-title"><Link to={`/game/${game.id}`} onClick={e => e.stopPropagation()}>{game.title}</Link></h3>
         <div className="game-meta">
           <span className={`platform-tag ${game.platform === 'Nintendo Switch' ? 'switch' : 'switch2'}`}>
             {game.platform === 'Nintendo Switch' ? 'Switch' : 'Switch 2'}
