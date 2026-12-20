@@ -60,7 +60,7 @@ The `NetworkStatus` component:
 - Monitors `navigator.onLine` state
 - Listens to `online` and `offline` window events
 - Shows banner at top of screen when offline
-- Informs users that "Your library and cached games are still available"
+- Informs users that saved data is read-only and may be out of date
 - Auto-dismisses when back online
 
 ## Components
@@ -87,17 +87,11 @@ The `NetworkStatus` component:
 **Location:** `src/components/NetworkStatus.tsx`
 
 **Features:**
-- Positioned below header (fixed top)
-- Shows only when offline
-- Uses Font Awesome icons (wifi/wifi-slash)
+- In the page flow below the header, so it does not cover controls
+- Shows while offline and briefly after reconnecting
+- Uses Font Awesome icons (warning/cloud)
 - Accessible with `role="status"` and `aria-live="polite"`
-- Orange gradient for warning/informational state
-
-**Styling:**
-- Orange/amber gradient background
-- Responsive font sizing
-- Smooth slide-down animation
-- Complements header design
+- Uses theme-specific warning background and text colors
 
 ## Configuration
 
@@ -162,7 +156,9 @@ Enhanced with:
 - [ ] Offline banner appears at top
 - [ ] Navigate between pages → static assets load from cache
 - [ ] Library page displays (from localStorage or Supabase cache)
-- [ ] Search page loads (cached cards from localStorage)
+- [ ] Close the app and relaunch offline with a saved session → Store mode opens
+- [ ] Look up a saved title and open its read-only collection details
+- [ ] Catalog search and other network-only pages offer a link back to saved games
 - [ ] Re-enable network → "Back online" message briefly appears
 
 #### Update Flow

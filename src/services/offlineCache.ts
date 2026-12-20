@@ -1,4 +1,5 @@
 import type { GameEntry, FriendWithDetails, FollowerEntry } from '../types';
+import { logger } from './logger';
 
 /**
  * Offline cache utilities for storing and retrieving data when offline
@@ -16,155 +17,92 @@ const KEYS = {
   LAST_SYNC: `${CACHE_PREFIX}-last-sync-v${CACHE_VERSION}`,
 };
 
-/**
- * Cache library data for offline access
- */
+// Object identity also distinguishes signing out and back into the same account.
+let session: Readonly<{ userId: string }> | null = null;
+
+export function getOfflineCacheSession() {
+  return session;
+}
+
+export function setOfflineCacheUser(userId: string | null): void {
+  if (userId && userId === session?.userId) return;
+  session = userId ? { userId } : null;
+
+  // On a cold start retain only snapshots belonging to the restored session.
+  for (const key of Object.values(KEYS)) {
+    try {
+      if (!userId || !readCache(key, userId)) localStorage.removeItem(key);
+    } catch (error) {
+      logger.error('Failed to remove offline cache', error);
+    }
+  }
+}
+
+function writeCache(key: string, userId: string, data: Record<string, unknown>): void {
+  if (session?.userId !== userId) return;
+  try {
+    localStorage.setItem(key, JSON.stringify({ userId, ...data, timestamp: Date.now() }));
+    logger.cache('set', key);
+  } catch (error) {
+    logger.error('Failed to save offline cache', error);
+  }
+}
+
+function readCache(key: string, userId: string): Record<string, unknown> | null {
+  if (session?.userId !== userId) return null;
+  try {
+    const cached = localStorage.getItem(key);
+    if (!cached) return null;
+    const data = JSON.parse(cached);
+    return data?.userId === userId ? data : null;
+  } catch (error) {
+    logger.error('Failed to read offline cache', error);
+    return null;
+  }
+}
+
 export function cacheLibraryData(userId: string, games: GameEntry[]): void {
-  try {
-    const cacheData = {
-      userId,
-      games,
-      timestamp: Date.now(),
-    };
-    localStorage.setItem(KEYS.LIBRARY, JSON.stringify(cacheData));
-  } catch (error) {
-    console.error('Failed to cache library data:', error);
-  }
+  if (games.every(game => game.userId === userId)) writeCache(KEYS.LIBRARY, userId, { games });
 }
 
-/**
- * Load cached library data
- */
 export function loadCachedLibraryData(userId: string): GameEntry[] | null {
-  try {
-    const cached = localStorage.getItem(KEYS.LIBRARY);
-    if (!cached) return null;
-
-    const cacheData = JSON.parse(cached);
-    
-    // Verify the cached data is for the current user
-    if (cacheData.userId !== userId) {
-      return null;
-    }
-
-    return cacheData.games as GameEntry[];
-  } catch (error) {
-    console.error('Failed to load cached library data:', error);
-    return null;
-  }
+  const games = readCache(KEYS.LIBRARY, userId)?.games;
+  return Array.isArray(games) && games.every(game =>
+    game?.userId === userId && typeof game.id === 'string' && typeof game.title === 'string'
+  ) ? games : null;
 }
 
-/**
- * Cache friends data for offline access
- */
 export function cacheFriendsData(userId: string, friends: FriendWithDetails[]): void {
-  try {
-    const cacheData = {
-      userId,
-      friends,
-      timestamp: Date.now(),
-    };
-    localStorage.setItem(KEYS.FRIENDS, JSON.stringify(cacheData));
-  } catch (error) {
-    console.error('Failed to cache friends data:', error);
-  }
+  if (friends.every(friend => friend.userId === userId)) writeCache(KEYS.FRIENDS, userId, { friends });
 }
 
-/**
- * Load cached friends data
- */
 export function loadCachedFriendsData(userId: string): FriendWithDetails[] | null {
-  try {
-    const cached = localStorage.getItem(KEYS.FRIENDS);
-    if (!cached) return null;
-
-    const cacheData = JSON.parse(cached);
-    
-    // Verify the cached data is for the current user
-    if (cacheData.userId !== userId) {
-      return null;
-    }
-
-    return cacheData.friends as FriendWithDetails[];
-  } catch (error) {
-    console.error('Failed to load cached friends data:', error);
-    return null;
-  }
+  const friends = readCache(KEYS.FRIENDS, userId)?.friends;
+  return Array.isArray(friends) && friends.every(friend =>
+    friend?.userId === userId && typeof friend.nickname === 'string'
+  ) ? friends : null;
 }
 
-/**
- * Cache followers data for offline access
- */
 export function cacheFollowersData(userId: string, followers: FollowerEntry[]): void {
-  try {
-    const cacheData = {
-      userId,
-      followers,
-      timestamp: Date.now(),
-    };
-    localStorage.setItem(KEYS.FOLLOWERS, JSON.stringify(cacheData));
-  } catch (error) {
-    console.error('Failed to cache followers data:', error);
-  }
+  writeCache(KEYS.FOLLOWERS, userId, { followers });
 }
 
-/**
- * Load cached followers data
- */
 export function loadCachedFollowersData(userId: string): FollowerEntry[] | null {
-  try {
-    const cached = localStorage.getItem(KEYS.FOLLOWERS);
-    if (!cached) return null;
-
-    const cacheData = JSON.parse(cached);
-    
-    // Verify the cached data is for the current user
-    if (cacheData.userId !== userId) {
-      return null;
-    }
-
-    return cacheData.followers as FollowerEntry[];
-  } catch (error) {
-    console.error('Failed to load cached followers data:', error);
-    return null;
-  }
+  const followers = readCache(KEYS.FOLLOWERS, userId)?.followers;
+  return Array.isArray(followers) && followers.every(follower =>
+    typeof follower?.followerUserId === 'string' && typeof follower.nickname === 'string'
+  ) ? followers : null;
 }
 
-/**
- * Record last sync time
- */
 export function recordLastSync(): void {
-  try {
-    localStorage.setItem(KEYS.LAST_SYNC, Date.now().toString());
-  } catch (error) {
-    console.error('Failed to record last sync:', error);
-  }
+  if (session) writeCache(KEYS.LAST_SYNC, session.userId, {});
 }
 
-/**
- * Get last sync time
- */
 export function getLastSyncTime(): Date | null {
-  try {
-    const timestamp = localStorage.getItem(KEYS.LAST_SYNC);
-    if (!timestamp) return null;
-    return new Date(parseInt(timestamp, 10));
-  } catch (error) {
-    console.error('Failed to get last sync time:', error);
-    return null;
-  }
+  const timestamp = session && readCache(KEYS.LAST_SYNC, session.userId)?.timestamp;
+  return typeof timestamp === 'number' ? new Date(timestamp) : null;
 }
 
-/**
- * Clear all offline cache
- */
 export function clearOfflineCache(): void {
-  try {
-    localStorage.removeItem(KEYS.LIBRARY);
-    localStorage.removeItem(KEYS.FRIENDS);
-    localStorage.removeItem(KEYS.FOLLOWERS);
-    localStorage.removeItem(KEYS.LAST_SYNC);
-  } catch (error) {
-    console.error('Failed to clear offline cache:', error);
-  }
+  setOfflineCacheUser(null);
 }

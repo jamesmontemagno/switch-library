@@ -1,10 +1,27 @@
-import { useState, useEffect, type FormEvent } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useRef, useState, type FormEvent } from 'react';
+import { Navigate, useSearchParams } from 'react-router-dom';
+import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
+import { faGamepad } from '@fortawesome/free-solid-svg-icons';
+import { Button } from '../components/Button';
 import { useAuth } from '../hooks/useAuth';
 import { useSEO } from '../hooks/useSEO';
+import { isSupabaseConfigured } from '../services/supabase';
 import './Auth.css';
 
 type AuthMode = 'signin' | 'signup' | 'reset';
+type AuthField = 'email' | 'password' | 'confirmPassword';
+
+const demo = !isSupabaseConfigured();
+const headings = {
+  signin: 'Welcome back',
+  signup: 'Create an account',
+  reset: 'Reset your password',
+};
+const actions = {
+  signin: 'Sign in',
+  signup: 'Create account',
+  reset: 'Send reset link',
+};
 
 // Password validation helper function
 function validatePassword(password: string): string | null {
@@ -27,361 +44,220 @@ function validatePassword(password: string): string | null {
 }
 
 export function Auth() {
-  const [mode, setMode] = useState<AuthMode>('signin');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const mode: AuthMode = searchParams.get('reset') === 'true'
+    ? 'reset' : searchParams.get('mode') === 'signup' ? 'signup' : 'signin';
+  const { login, loginWithEmail, signUpWithEmail, resetPassword, isAuthenticated, isLoading } = useAuth();
+  const emailInput = useRef<HTMLInputElement>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [displayName, setDisplayName] = useState('');
-  
-  // Dynamic page title based on auth mode
-  const authTitles: Record<AuthMode, string> = {
-    signin: 'Sign In - My Switch Library',
-    signup: 'Create Account - My Switch Library',
-    reset: 'Reset Password - My Switch Library',
-  };
-  const authDescriptions: Record<AuthMode, string> = {
-    signin: 'Sign in to your Nintendo Switch Library account',
-    signup: 'Create a free account to track your Nintendo Switch games',
-    reset: 'Reset your account password',
-  };
-  useSEO({ title: authTitles[mode], description: authDescriptions[mode] });
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [error, setError] = useState<string | null>(null);
-  const [success, setSuccess] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(false);
-  
-  const { login, loginWithEmail, signUpWithEmail, resetPassword, isAuthenticated } = useAuth();
-  const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [showPassword, setShowPassword] = useState(false);
+  const [error, setError] = useState<{ message: string; field?: AuthField } | null>(null);
+  const [success, setSuccess] = useState('');
+  const [pending, setPending] = useState<'email' | 'provider' | null>(null);
+  const busy = isLoading || !!pending;
 
-  // If user is already authenticated, redirect to library
-  useEffect(() => {
-    if (isAuthenticated) {
-      navigate('/library');
-    }
-  }, [isAuthenticated, navigate]);
+  useSEO({
+    title: `${mode === 'reset' ? 'Reset password' : actions[mode]} - My Switch Library`,
+    description: `${headings[mode]} - Manage your Nintendo Switch library`,
+  });
 
-  // Check if this is a password reset callback
-  useEffect(() => {
-    const isReset = searchParams.get('reset') === 'true';
-    if (isReset && mode !== 'reset') {
-      setMode('reset');
-    }
-  }, [searchParams, mode]);
+  if (isAuthenticated) return <Navigate to={searchParams.get('next') === 'calendar' ? '/calendar' : '/library'} replace />;
 
-  const handleGitHubLogin = () => {
+  const changeMode = (next: AuthMode) => {
+    if (next === mode) return;
+    const params = new URLSearchParams(searchParams);
+    params.delete('mode');
+    params.delete('reset');
+    if (next === 'reset') params.set('reset', 'true');
+    if (next === 'signup') params.set('mode', 'signup');
+    setSearchParams(params, { replace: true });
+    setPassword('');
+    setConfirmPassword('');
+    setShowPassword(false);
     setError(null);
-    login();
+    setSuccess('');
+    if (next === 'reset' || mode === 'reset') emailInput.current?.focus();
   };
 
-  const handleEmailSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const handleProviderLogin = async () => {
+    setPending('provider');
+    setSuccess('');
     setError(null);
-    setSuccess(null);
+    try {
+      await login();
+    } catch {
+      setError({ message: demo
+        ? 'Couldn’t start the demo. Allow browser storage and try again.'
+        : 'Couldn’t open GitHub. Try again or use your email.' });
+    } finally {
+      setPending(null);
+    }
+  };
 
+  const handleEmailSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (busy) return;
+    const form = event.currentTarget;
+    const invalid = (field: AuthField, message: string) => {
+      setError({ field, message });
+      form.querySelector<HTMLInputElement>(`#${field}`)?.focus();
+    };
+
+    setSuccess('');
+    setError(null);
+    if (!emailInput.current?.validity.valid) return invalid('email', 'Enter a valid email address.');
+    if (mode !== 'reset' && !password) return invalid('password', 'Enter your password.');
+    if (mode === 'signup') {
+      const passwordError = validatePassword(password);
+      if (passwordError) return invalid('password', passwordError);
+      if (password !== confirmPassword) return invalid('confirmPassword', 'Enter the same password in both fields.');
+    }
+
+    setPending('email');
     try {
       if (mode === 'reset') {
-        // Handle password reset
-        if (!email) {
-          setError('Please enter your email address');
-          return;
-        }
-
-        setIsLoading(true);
         const { error: resetError } = await resetPassword(email);
         if (resetError) {
-          setError(resetError.message || 'Failed to send reset email');
+          setError({ message: resetError.message || 'Failed to send reset email' });
         } else {
-          setSuccess('Password reset email sent! Check your inbox.');
+          setSuccess(demo ? 'Demo complete. No email was sent.' : 'Check your inbox for a password reset link.');
           setEmail('');
         }
       } else if (mode === 'signup') {
-        // Handle sign up
-        if (!email || !password || !confirmPassword) {
-          setError('Please fill in all fields');
-          return;
-        }
-
-        if (password !== confirmPassword) {
-          setError('Passwords do not match');
-          return;
-        }
-
-        // Validate password requirements
-        const passwordError = validatePassword(password);
-        if (passwordError) {
-          setError(passwordError);
-          return;
-        }
-
-        setIsLoading(true);
         const { error: signupError, needsConfirmation } = await signUpWithEmail(email, password, displayName);
         if (signupError) {
-          setError(signupError.message || 'Failed to create account');
+          setError({ message: signupError.message || 'Failed to create account' });
         } else if (needsConfirmation) {
-          // Email confirmation is required
+          changeMode('signin');
           setSuccess(
-            'Account created successfully! ' +
-            'Please check your email inbox (and spam folder) for a confirmation email. ' +
-            'The email will be from "Supabase Auth <noreply@mail.app.supabase.io>" with the subject "Confirm your signup". ' +
-            'You\'ll need to confirm your email address before you can sign in.'
+            'Account created! Before signing in, check your inbox or spam folder for “Confirm your signup” from Supabase Auth <noreply@mail.app.supabase.io>.'
           );
-          setEmail('');
-          setPassword('');
-          setConfirmPassword('');
           setDisplayName('');
-          // Switch to sign in mode after showing the message
-          setTimeout(() => {
-            setMode('signin');
-          }, 8000);
-        } else {
-          // On successful signup without confirmation, user is already authenticated
-          // Navigate to library immediately
-          navigate('/library');
         }
       } else {
-        // Handle sign in
-        if (!email || !password) {
-          setError('Please enter your email and password');
-          return;
-        }
-
-        setIsLoading(true);
         const { error: loginError } = await loginWithEmail(email, password);
         if (loginError) {
-          // Check if error is related to email confirmation
-          const errorMsg = loginError.message || 'Invalid email or password';
-          if (errorMsg.toLowerCase().includes('email') && errorMsg.toLowerCase().includes('confirm')) {
-            setError('Please confirm your email address before signing in. Check your inbox for the confirmation link.');
-          } else {
-            setError(errorMsg);
-          }
-        } else {
-          navigate('/library');
+          const message = loginError.message || 'Invalid email or password';
+          setError({ message: /email/i.test(message) && /confirm/i.test(message)
+            ? 'Confirm your email before signing in. Check your inbox for the confirmation link.'
+            : message });
         }
       }
-    } catch (err) {
-      setError('An unexpected error occurred');
-      console.error('Auth error:', err);
+    } catch {
+      setError({ message: 'Something went wrong. Try again in a moment.' });
     } finally {
-      setIsLoading(false);
+      setPending(null);
     }
   };
 
+  const errorMessage = error && <p className="auth-message" role="alert" id="auth-error">{error.message}</p>;
+
   return (
     <div className="auth-page">
-      <div className="auth-container">
-        <div className="auth-header">
-          <h1 className="auth-title">Welcome to My Switch Library</h1>
-          <p className="auth-subtitle">
-            Track your Nintendo Switch collection
-          </p>
+      <header>
+        <p className="eyebrow">{demo ? 'Local demo' : 'My Switch Library'}</p>
+        <h1>{demo && mode !== 'reset' ? 'Try My Switch Library' : headings[mode]}</h1>
+        <p>{demo
+          ? 'This demo uses browser storage only. Use test details, not a real password. No emails will be sent.'
+          : mode === 'reset' ? 'Enter your email and we’ll send you a reset link.'
+          : 'Keep your collection in sync across your devices.'}</p>
+      </header>
+
+      {mode !== 'reset' && (
+        <>
+          <Button
+            fullWidth variant={demo ? 'primary' : 'secondary'} disabled={busy}
+            loading={pending === 'provider'} onClick={handleProviderLogin}
+            icon={demo ? <FontAwesomeIcon icon={faGamepad} /> : <GitHubIcon />}
+          >
+            {demo ? 'Start demo without an account' : 'Continue with GitHub'}
+          </Button>
+          <div className="auth-divider">{demo ? 'or use a test email' : 'or use email'}</div>
+          <div className="auth-modes" role="group" aria-label="Email access">
+            <button type="button" aria-label="Sign in with email" aria-pressed={mode === 'signin'}
+              disabled={busy} onClick={() => changeMode('signin')}>Sign in</button>
+            <button type="button" aria-label="Sign up with email" aria-pressed={mode === 'signup'}
+              disabled={busy} onClick={() => changeMode('signup')}>Sign up</button>
+          </div>
+        </>
+      )}
+
+      <form onSubmit={handleEmailSubmit} noValidate aria-label={actions[mode]}>
+        {!error?.field && errorMessage}
+        {success && <p className="auth-message" role="status">{success}</p>}
+        <div>
+          <label htmlFor="email">Email *</label>
+          <input
+            type="email" id="email" ref={emailInput} autoComplete="email" required aria-required="true"
+            value={email} placeholder="you@example.com" disabled={busy}
+            onChange={event => { setEmail(event.target.value); setError(null); }}
+            aria-invalid={error?.field === 'email'}
+            aria-describedby={error?.field === 'email' ? 'auth-error' : undefined}
+          />
+          {error?.field === 'email' && errorMessage}
         </div>
-
-        <div className="auth-card">
-          {/* Mode Toggle */}
-          {mode !== 'reset' && (
-            <div className="auth-toggle">
-              <button
-                type="button"
-                className={`auth-toggle-btn ${mode === 'signin' ? 'active' : ''}`}
-                onClick={() => {
-                  setMode('signin');
-                  setError(null);
-                  setSuccess(null);
-                }}
-              >
-                Sign In
-              </button>
-              <button
-                type="button"
-                className={`auth-toggle-btn ${mode === 'signup' ? 'active' : ''}`}
-                onClick={() => {
-                  setMode('signup');
-                  setError(null);
-                  setSuccess(null);
-                }}
-              >
-                Sign Up
-              </button>
-            </div>
-          )}
-
-          {mode === 'reset' && (
-            <div className="auth-mode-header">
-              <h2>Reset Password</h2>
-              <p>Enter your email to receive a password reset link</p>
-            </div>
-          )}
-
-          {/* GitHub Login */}
-          {mode !== 'reset' && (
-            <>
-              <button
-                type="button"
-                className="auth-github-btn"
-                onClick={handleGitHubLogin}
-              >
-                <GitHubIcon />
-                Continue with GitHub
-              </button>
-
-              <div className="auth-divider">
-                <span>or</span>
-              </div>
-            </>
-          )}
-
-          {/* Email/Password Form */}
-          <form onSubmit={handleEmailSubmit} className="auth-form">
-            {error && (
-              <div className="auth-message error" role="alert">
-                {error}
-              </div>
-            )}
-
-            {success && (
-              <div className="auth-message success" role="status">
-                {success}
-              </div>
-            )}
-
-            <div className="form-group">
-              <label htmlFor="email" className="form-label">
-                Email
-              </label>
+        {error?.field === 'password' && errorMessage}
+        {mode === 'signup' && (
+          <div>
+            <label htmlFor="displayName">Display name (optional)</label>
+            <input
+              type="text" id="displayName" autoComplete="nickname" maxLength={50}
+              value={displayName} onChange={event => setDisplayName(event.target.value)}
+              disabled={busy} aria-describedby="name-hint"
+            />
+            <small id="name-hint">Defaults to the part of your email before @.</small>
+          </div>
+        )}
+        {mode !== 'reset' && (
+          <div>
+            <label htmlFor="password">Password *</label>
+            <div className="auth-password">
               <input
-                type="email"
-                id="email"
-                className="form-input"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="you@example.com"
-                required
-                disabled={isLoading}
+                type={showPassword ? 'text' : 'password'} id="password" required aria-required="true"
+                autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                value={password} onChange={event => { setPassword(event.target.value); setError(null); }}
+                disabled={busy} aria-invalid={error?.field === 'password'}
+                aria-describedby={error?.field === 'password' ? 'auth-error'
+                  : mode === 'signup' ? 'password-hint' : undefined}
               />
+              <button
+                type="button" className="auth-link" disabled={busy}
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
+                onClick={() => setShowPassword(previous => !previous)}
+              >{showPassword ? 'Hide' : 'Show'}</button>
             </div>
-
             {mode === 'signup' && (
-              <div className="form-group">
-                <label htmlFor="displayName" className="form-label">
-                  Display Name
-                </label>
-                <input
-                  type="text"
-                  id="displayName"
-                  className="form-input"
-                  value={displayName}
-                  onChange={(e) => setDisplayName(e.target.value)}
-                  placeholder="How you want to be known"
-                  maxLength={50}
-                  disabled={isLoading}
-                />
-                <small style={{ color: 'var(--text-secondary, #6b7280)', fontSize: '0.75rem', marginTop: '0.25rem', display: 'block' }}>
-                  Optional - defaults to your email username if not provided
-                </small>
-              </div>
-            )}
-
-            {mode !== 'reset' && (
-              <div className="form-group">
-                <label htmlFor="password" className="form-label">
-                  Password
-                </label>
-                <input
-                  type="password"
-                  id="password"
-                  className="form-input"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  required
-                  disabled={isLoading}
-                />
-              </div>
-            )}
-
-            {mode === 'signup' && (
-              <div className="form-group">
-                <label htmlFor="confirmPassword" className="form-label">
-                  Confirm Password
-                </label>
-                <input
-                  type="password"
-                  id="confirmPassword"
-                  className="form-input"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="••••••••"
-                  required
-                  disabled={isLoading}
-                />
-              </div>
-            )}
-
-            {mode === 'signup' && (
-              <div className="auth-info-box" style={{
-                padding: '0.75rem',
-                backgroundColor: 'var(--surface-alt, rgba(59, 130, 246, 0.1))',
-                borderRadius: '0.5rem',
-                fontSize: '0.875rem',
-                color: 'var(--text-secondary, #6b7280)',
-                marginBottom: '1rem',
-              }}>
-                <strong style={{ display: 'block', marginBottom: '0.25rem', color: 'var(--text-primary)' }}>
-                  📧 Email Confirmation Required
-                </strong>
-                After signing up, you'll receive a confirmation email from <strong>Supabase Auth &lt;noreply@mail.app.supabase.io&gt;</strong> with the subject <strong>"Confirm your signup"</strong>. Please check your spam folder if you don't see it.
-              </div>
-            )}
-
-            <button
-              type="submit"
-              className="auth-submit-btn"
-              disabled={isLoading}
-            >
-              {isLoading ? (
-                <span>Loading...</span>
-              ) : mode === 'reset' ? (
-                'Send Reset Link'
-              ) : mode === 'signup' ? (
-                'Create Account'
-              ) : (
-                'Sign In'
-              )}
-            </button>
-          </form>
-
-          {/* Footer Links */}
-          <div className="auth-footer">
-            {mode === 'signin' && (
-              <button
-                type="button"
-                className="auth-link"
-                onClick={() => {
-                  setMode('reset');
-                  setError(null);
-                  setSuccess(null);
-                }}
-              >
-                Forgot password?
-              </button>
-            )}
-            {mode === 'reset' && (
-              <button
-                type="button"
-                className="auth-link"
-                onClick={() => {
-                  setMode('signin');
-                  setError(null);
-                  setSuccess(null);
-                }}
-              >
-                Back to sign in
-              </button>
+              <small id="password-hint">Use 8 or more characters, including uppercase and lowercase letters, a number and a symbol.</small>
             )}
           </div>
-        </div>
-      </div>
+        )}
+        {mode === 'signup' && (
+          <div>
+            <label htmlFor="confirmPassword">Confirm password *</label>
+            <input
+              type={showPassword ? 'text' : 'password'} id="confirmPassword" required aria-required="true"
+              autoComplete="new-password" value={confirmPassword} disabled={busy}
+              onChange={event => { setConfirmPassword(event.target.value); setError(null); }}
+              aria-invalid={error?.field === 'confirmPassword'}
+              aria-describedby={error?.field === 'confirmPassword' ? 'auth-error' : undefined}
+            />
+            {error?.field === 'confirmPassword' && errorMessage}
+          </div>
+        )}
+        {mode === 'signup' && !demo && <small>After signing up, check your inbox or spam folder for a confirmation email from Supabase Auth.</small>}
+        <Button type="submit" fullWidth disabled={busy} loading={pending === 'email'} variant={demo && mode !== 'reset' ? 'secondary' : 'primary'}>
+          {pending === 'email' ? 'Please wait…' : actions[mode]}
+        </Button>
+      </form>
+      {mode !== 'signup' && (
+        <button
+          type="button" className="auth-link" disabled={busy}
+          onClick={() => changeMode(mode === 'reset' ? 'signin' : 'reset')}
+        >{mode === 'reset' ? 'Back to sign in' : 'Forgot password?'}</button>
+      )}
     </div>
   );
 }
@@ -391,6 +267,7 @@ function GitHubIcon() {
     <svg
       className="github-icon"
       viewBox="0 0 24 24"
+      role="img"
       fill="currentColor"
       aria-hidden="true"
     >

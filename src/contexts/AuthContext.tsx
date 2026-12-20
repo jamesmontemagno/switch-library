@@ -1,17 +1,15 @@
-import { useReducer, useEffect, type ReactNode } from 'react';
+import { useReducer, useEffect, useRef, type ReactNode } from 'react';
 import type { User, AuthState } from '../types';
 import { AuthContext } from './AuthContextType';
 import { supabase, isSupabaseConfigured } from '../services/supabase';
 import { logger } from '../services/logger';
-import { clearOfflineCache } from '../services/offlineCache';
+import { setOfflineCacheUser } from '../services/offlineCache';
 
 const STORAGE_KEY = 'switch-library-auth';
 
 type AuthAction =
   | { type: 'LOGIN_START' }
-  | { type: 'LOGIN_SUCCESS'; payload: User }
-  | { type: 'LOGIN_ERROR' }
-  | { type: 'LOGOUT' };
+  | { type: 'SESSION_CHANGED'; user: User | null };
 
 const initialState: AuthState = {
   user: null,
@@ -23,28 +21,10 @@ function authReducer(state: AuthState, action: AuthAction): AuthState {
   switch (action.type) {
     case 'LOGIN_START':
       return { ...state, isLoading: true };
-    case 'LOGIN_SUCCESS':
-      logger.setUser(action.payload.id);
-      logger.auth('User logged in', { userId: action.payload.id, login: action.payload.login });
+    case 'SESSION_CHANGED':
       return {
-        user: action.payload,
-        isAuthenticated: true,
-        isLoading: false,
-      };
-    case 'LOGIN_ERROR':
-      logger.setUser(null);
-      logger.auth('Login failed or user logged out');
-      return {
-        user: null,
-        isAuthenticated: false,
-        isLoading: false,
-      };
-    case 'LOGOUT':
-      logger.setUser(null);
-      logger.auth('User logged out');
-      return {
-        user: null,
-        isAuthenticated: false,
+        user: action.user,
+        isAuthenticated: !!action.user,
         isLoading: false,
       };
     default:
@@ -57,7 +37,7 @@ interface AuthProviderProps {
 }
 
 // Map Supabase user to our User type
-async function mapSupabaseUser(supabaseUser: { id: string; email?: string; user_metadata?: Record<string, unknown>; created_at?: string }): Promise<User> {
+function mapSupabaseUser(supabaseUser: { id: string; email?: string; user_metadata?: Record<string, unknown>; created_at?: string }): User {
   const metadata = supabaseUser.user_metadata || {};
   const email = supabaseUser.email || '';
   
@@ -94,61 +74,45 @@ async function mapSupabaseUser(supabaseUser: { id: string; email?: string; user_
 export function AuthProvider({ children }: AuthProviderProps) {
   const [state, dispatch] = useReducer(authReducer, initialState);
   const useSupabase = isSupabaseConfigured();
+  const signingOut = useRef(false);
 
-  // Check for existing session on mount
+  function setSession(user: User | null) {
+    setOfflineCacheUser(user?.id ?? null);
+    logger.setUser(user?.id ?? null);
+    logger.auth(user ? 'Session restored' : 'Session cleared');
+    dispatch({ type: 'SESSION_CHANGED', user });
+  }
+
   useEffect(() => {
-    const checkAuth = async () => {
-      if (useSupabase) {
-        // Check Supabase session
-        try {
-          const { data: { session } } = await supabase.auth.getSession();
-          if (session?.user) {
-            const user = await mapSupabaseUser(session.user);
-            dispatch({ type: 'LOGIN_SUCCESS', payload: user });
-          } else {
-            dispatch({ type: 'LOGIN_ERROR' });
-          }
-        } catch (error) {
-          console.error('Failed to check Supabase auth:', error);
-          logger.error('Failed to check Supabase auth', error);
-          dispatch({ type: 'LOGIN_ERROR' });
-        }
-      } else {
-        // Fallback to localStorage
-        try {
-          const stored = localStorage.getItem(STORAGE_KEY);
-          if (stored) {
-            const user = JSON.parse(stored) as User;
-            dispatch({ type: 'LOGIN_SUCCESS', payload: user });
-          } else {
-            dispatch({ type: 'LOGIN_ERROR' });
-          }
-        } catch (error) {
-          console.error('Failed to check auth:', error);
-          logger.error('Failed to check localStorage auth', error);
-          dispatch({ type: 'LOGIN_ERROR' });
-        }
-      }
-    };
-
-    checkAuth();
-
-    // Listen for auth state changes (Supabase)
     if (useSupabase) {
-      const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-        if (session?.user) {
-          const user = await mapSupabaseUser(session.user);
-          dispatch({ type: 'LOGIN_SUCCESS', payload: user });
-        } else {
-          if (event === 'SIGNED_OUT') clearOfflineCache();
-          dispatch({ type: 'LOGOUT' });
-        }
+      // INITIAL_SESSION restores the SDK's persisted session, including offline.
+      // A parallel getSession() can complete after a newer sign-out or sign-in.
+      const { data: { subscription } } = supabase.auth.onAuthStateChange((event, session) => {
+        if (signingOut.current) return;
+        if (event === 'SIGNED_OUT' || !session?.user?.id) return setSession(null);
+        setSession(mapSupabaseUser(session.user));
       });
-
-      return () => {
-        subscription.unsubscribe();
-      };
+      return () => subscription.unsubscribe();
     }
+
+    function restoreDemoSession() {
+      try {
+        const stored = localStorage.getItem(STORAGE_KEY);
+        const user: User | null = stored ? JSON.parse(stored) : null;
+        setSession(typeof user?.id === 'string' && user.id ? user : null);
+      } catch (error) {
+        logger.error('Failed to check demo auth', error);
+        setSession(null);
+      }
+    }
+
+    function onStorage(event: StorageEvent) {
+      if (event.key === STORAGE_KEY || event.key === null) restoreDemoSession();
+    }
+
+    restoreDemoSession();
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, [useSupabase]);
 
   const login = async () => {
@@ -166,7 +130,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
       });
       if (error) {
         console.error('Supabase OAuth error:', error);
-        dispatch({ type: 'LOGIN_ERROR' });
+        setSession(null);
       }
     } else {
       // Demo mode: Create a mock user for testing
@@ -180,28 +144,18 @@ export function AuthProvider({ children }: AuthProviderProps) {
         createdAt: new Date().toISOString(),
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(mockUser));
-      dispatch({ type: 'LOGIN_SUCCESS', payload: mockUser });
+      setSession(mockUser);
     }
   };
 
   const loginWithEmail = async (email: string, password: string) => {
     if (useSupabase) {
       dispatch({ type: 'LOGIN_START' });
-      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      const { error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) {
         console.error('Email login error:', error);
-        dispatch({ type: 'LOGIN_ERROR' });
+        setSession(null);
         return { error };
-      }
-      if (data.user) {
-        try {
-          const user = await mapSupabaseUser(data.user);
-          dispatch({ type: 'LOGIN_SUCCESS', payload: user });
-        } catch (mappingError) {
-          console.error('User mapping error:', mappingError);
-          dispatch({ type: 'LOGIN_ERROR' });
-          return { error: new Error('Failed to process user data') };
-        }
       }
       return { error: null };
     } else {
@@ -217,7 +171,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         createdAt: new Date().toISOString(),
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(mockUser));
-      dispatch({ type: 'LOGIN_SUCCESS', payload: mockUser });
+      setSession(mockUser);
       return { error: null };
     }
   };
@@ -238,28 +192,17 @@ export function AuthProvider({ children }: AuthProviderProps) {
       });
       if (error) {
         console.error('Email signup error:', error);
-        dispatch({ type: 'LOGIN_ERROR' });
+        setSession(null);
         return { error };
       }
       
       // Check if email confirmation is required
       // If session is null but user exists, email confirmation is needed
       if (data.user && !data.session) {
-        dispatch({ type: 'LOGIN_ERROR' });
+        setSession(null);
         return { error: null, needsConfirmation: true };
       }
-      
-      if (data.user) {
-        try {
-          // User is authenticated immediately (email confirmation disabled)
-          const user = await mapSupabaseUser(data.user);
-          dispatch({ type: 'LOGIN_SUCCESS', payload: user });
-        } catch (mappingError) {
-          console.error('User mapping error:', mappingError);
-          dispatch({ type: 'LOGIN_ERROR' });
-          return { error: new Error('Failed to process user data') };
-        }
-      }
+
       return { error: null, needsConfirmation: false };
     } else {
       // Demo mode
@@ -275,7 +218,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
         createdAt: new Date().toISOString(),
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(mockUser));
-      dispatch({ type: 'LOGIN_SUCCESS', payload: mockUser });
+      setSession(mockUser);
       return { error: null, needsConfirmation: false };
     }
   };
@@ -296,12 +239,17 @@ export function AuthProvider({ children }: AuthProviderProps) {
   };
 
   const logout = async () => {
-    if (useSupabase) {
-      await supabase.auth.signOut();
+    if (signingOut.current) return;
+    signingOut.current = true;
+    setSession(null);
+    try {
+      if (useSupabase) await supabase.auth.signOut();
+      else localStorage.removeItem(STORAGE_KEY);
+    } catch (error) {
+      logger.error('Failed to sign out', error);
+    } finally {
+      signingOut.current = false;
     }
-    localStorage.removeItem(STORAGE_KEY);
-    clearOfflineCache();
-    dispatch({ type: 'LOGOUT' });
   };
 
   return (

@@ -5,7 +5,7 @@ A reusable, accessible toggle/tab/button group component used throughout the app
 ## Features
 
 - ✅ **TypeScript Support**: Full type safety with generics
-- ✅ **Accessibility**: Proper ARIA attributes (role="tablist", role="tab", aria-selected)
+- ✅ **Accessibility**: Single-choice group (`radiogroup`, `radio`, `aria-checked`); Tab enters at the selection, arrow keys change options, and Home/End jump to the first/last option.
 - ✅ **Responsive**: Mobile-friendly with touch targets
 - ✅ **Dark Mode**: Automatic theme support
 - ✅ **Variants**: Default (pill), Tabs (underline), Buttons (bordered)

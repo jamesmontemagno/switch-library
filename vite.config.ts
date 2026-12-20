@@ -2,6 +2,8 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { VitePWA } from 'vite-plugin-pwa'
 
+const base = `${(process.env.VITE_BASE_PATH || '/').replace(/\/+$/, '')}/`
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [
@@ -18,23 +20,23 @@ export default defineConfig({
         background_color: '#ffffff',
         display: 'standalone',
         orientation: 'any',
-        start_url: '/',
-        scope: '/',
+        start_url: base,
+        scope: base,
         lang: 'en',
         categories: ['games', 'utilities', 'entertainment'],
         icons: [
           {
-            src: '/android-chrome-192x192.png',
+            src: `${base}android-chrome-192x192.png`,
             sizes: '192x192',
             type: 'image/png'
           },
           {
-            src: '/android-chrome-512x512.png',
+            src: `${base}android-chrome-512x512.png`,
             sizes: '512x512',
             type: 'image/png'
           },
           {
-            src: '/android-chrome-512x512.png',
+            src: `${base}android-chrome-512x512.png`,
             sizes: '512x512',
             type: 'image/png',
             purpose: 'maskable'
@@ -45,10 +47,10 @@ export default defineConfig({
             name: 'Add Game',
             short_name: 'Add',
             description: 'Add a new game to your library',
-            url: '/search',
+            url: `${base}search`,
             icons: [
               {
-                src: '/android-chrome-192x192.png',
+                src: `${base}android-chrome-192x192.png`,
                 sizes: '192x192',
                 type: 'image/png'
               }
@@ -58,10 +60,10 @@ export default defineConfig({
             name: 'My Library',
             short_name: 'Library',
             description: 'View your game collection',
-            url: '/library',
+            url: `${base}library`,
             icons: [
               {
-                src: '/android-chrome-192x192.png',
+                src: `${base}android-chrome-192x192.png`,
                 sizes: '192x192',
                 type: 'image/png'
               }
@@ -71,10 +73,10 @@ export default defineConfig({
             name: 'Search',
             short_name: 'Search',
             description: 'Search for games',
-            url: '/search',
+            url: `${base}search`,
             icons: [
               {
-                src: '/android-chrome-192x192.png',
+                src: `${base}android-chrome-192x192.png`,
                 sizes: '192x192',
                 type: 'image/png'
               }
@@ -142,7 +144,7 @@ export default defineConfig({
     })
   ],
   // Base path - use '/' for custom domain
-  base: process.env.VITE_BASE_PATH || '/',
+  base,
   server: {
     proxy: {
       '/api': {

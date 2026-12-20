@@ -1,414 +1,191 @@
-import { useState, useEffect, useMemo } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { useSEO } from '../hooks/useSEO';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useParams } from 'react-router-dom';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
-import { faChartColumn, faTriangleExclamation, faChartLine, faGamepad, faStar, faTrophy, faHeart, faHandHoldingHand, faHandshake, faDollarSign } from '@fortawesome/free-solid-svg-icons';
+import { faArrowUpRightFromSquare, faChartColumn } from '@fortawesome/free-solid-svg-icons';
+import { useSEO } from '../hooks/useSEO';
 import type { GameEntry } from '../types';
 import { loadSharedGames, getSharedUserProfile } from '../services/database';
-import { GameDetailsModal } from '../components/GameDetailsModal';
-import { normalizeGameTitle, gamesMatch, type GameComparisonKey } from '../utils/gameComparison';
+import { normalizeGameTitle } from '../utils/gameComparison';
+import { SocialAvatar } from '../components/ShareLibraryModal';
+import { GameShelf } from './SharedLibrary';
 import './Compare.css';
 
-interface UserLibrary {
-  userId: string;
+interface Library {
+  shareId: string;
   displayName: string;
   avatarUrl: string;
   games: GameEntry[];
 }
 
-type CompareTab = 'common' | 'unique-left' | 'unique-right' | 'stats';
+type Group = 'common' | 'left' | 'right' | 'stats';
+
+async function readLibrary(shareId: string): Promise<Library | null> {
+  const options = { throwOnError: true };
+  const [profile, games] = await Promise.all([getSharedUserProfile(shareId), loadSharedGames(shareId, options)]);
+  return profile && { ...profile, displayName: profile.displayName || 'Anonymous', shareId, games };
+}
+
+function compareEntries(left: GameEntry[], right: GameEntry[]) {
+  // Match on either catalog ID or normalized title, retaining every matching edition.
+  const index = new Map<string | number, GameEntry[]>();
+  function add(key: string | number, game: GameEntry) {
+    const group = index.get(key);
+    if (group) group.push(game);
+    else index.set(key, [game]);
+  }
+  for (const game of right) {
+    if (game.thegamesdbId) add(game.thegamesdbId, game);
+    add(normalizeGameTitle(game.title), game);
+  }
+
+  const common: { game: GameEntry; matches: GameEntry[] }[] = [];
+  const unique: { game: GameEntry }[] = [];
+  const matched = new Set<GameEntry>();
+  for (const game of left) {
+    const byId = game.thegamesdbId ? index.get(game.thegamesdbId) : undefined;
+    const byTitle = index.get(normalizeGameTitle(game.title));
+    if (!byId && !byTitle) {
+      unique.push({ game });
+      continue;
+    }
+    const matches = [...new Set([...(byId ?? []), ...(byTitle ?? [])])];
+    for (const other of matches) matched.add(other);
+    common.push({ game, matches });
+  }
+  return { common, left: unique, right: right.filter(game => !matched.has(game)).map(game => ({ game })) };
+}
 
 export function Compare() {
-  const { shareId1, shareId2 } = useParams<{ shareId1: string; shareId2: string }>();
-  const navigate = useNavigate();
-  
-  const [leftUser, setLeftUser] = useState<UserLibrary | null>(null);
-  const [rightUser, setRightUser] = useState<UserLibrary | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<CompareTab>('common');
-  const [searchQuery, setSearchQuery] = useState('');
-  const [viewingGameId, setViewingGameId] = useState<number | null>(null);
-  
-  // Dynamic page title based on compared users
+  const { shareId1 = '', shareId2 = '' } = useParams();
+  return <Comparison key={`${shareId1}:${shareId2}`} first={shareId1} second={shareId2} />;
+}
+
+function Comparison({ first, second }: { first: string; second: string }) {
+  const [libraries, setLibraries] = useState<[Library, Library] | null>();
+  const [group, setGroup] = useState<Group>('common');
+  const comparison = useMemo(() => libraries && compareEntries(libraries[0].games, libraries[1].games), [libraries]);
+
   useSEO({
-    title: leftUser && rightUser 
-      ? `Compare Libraries: ${leftUser.displayName} vs ${rightUser.displayName}`
-      : 'Compare Libraries',
-    description: leftUser && rightUser
-      ? `Compare Nintendo Switch game collections between ${leftUser.displayName} and ${rightUser.displayName}. Find common games and unique titles.`
-      : 'Compare two Nintendo Switch game libraries side by side',
+    title: libraries ? `Compare libraries: ${libraries[0].displayName} vs ${libraries[1].displayName}` : 'Compare libraries',
+    description: 'Compare Nintendo Switch libraries side by side. Find games in common and titles unique to each collection.',
   });
 
   useEffect(() => {
-    async function loadBothLibraries() {
-      if (!shareId1 || !shareId2) {
-        setError('Invalid comparison link');
-        setIsLoading(false);
-        return;
-      }
-
-      try {
-        const [user1Info, user1Games, user2Info, user2Games] = await Promise.all([
-          getSharedUserProfile(shareId1),
-          loadSharedGames(shareId1),
-          getSharedUserProfile(shareId2),
-          loadSharedGames(shareId2),
-        ]);
-
-        if (!user1Info || !user2Info) {
-          setError('One or both libraries are not available');
-          setIsLoading(false);
-          return;
-        }
-
-        setLeftUser({
-          userId: shareId1,
-          displayName: user1Info.displayName,
-          avatarUrl: user1Info.avatarUrl,
-          games: user1Games,
-        });
-
-        setRightUser({
-          userId: shareId2,
-          displayName: user2Info.displayName,
-          avatarUrl: user2Info.avatarUrl,
-          games: user2Games,
-        });
-      } catch (err) {
-        console.error('Failed to load libraries:', err);
-        setError('Failed to load libraries for comparison');
-      } finally {
-        setIsLoading(false);
-      }
-    }
-
-    loadBothLibraries();
-  }, [shareId1, shareId2]);
-
-  const comparison = useMemo(() => {
-    if (!leftUser || !rightUser) return null;
-
-    // Create comparison keys for all games in both libraries
-    const leftGameKeys: (GameComparisonKey & { originalGame: GameEntry })[] = leftUser.games.map(g => ({
-      id: g.thegamesdbId,
-      normalizedTitle: normalizeGameTitle(g.title),
-      originalGame: g,
-    }));
-
-    const rightGameKeys: (GameComparisonKey & { originalGame: GameEntry })[] = rightUser.games.map(g => ({
-      id: g.thegamesdbId,
-      normalizedTitle: normalizeGameTitle(g.title),
-      originalGame: g,
-    }));
-
-    // Find common games using improved matching logic
-    const commonGames: GameEntry[] = [];
-    const uniqueLeft: GameEntry[] = [];
-    
-    for (const leftKey of leftGameKeys) {
-      const matchFound = rightGameKeys.some(rightKey => gamesMatch(leftKey, rightKey));
-      if (matchFound) {
-        commonGames.push(leftKey.originalGame);
+    let current = true;
+    Promise.all([readLibrary(first), readLibrary(second)]).then(([a, b]) => {
+      if (!current) return;
+      if (!a || !b) {
+        setLibraries(null);
+      } else if (a.displayName === b.displayName) {
+        setLibraries([{ ...a, displayName: `${a.displayName} A` }, { ...b, displayName: `${b.displayName} B` }]);
       } else {
-        uniqueLeft.push(leftKey.originalGame);
+        setLibraries([a, b]);
       }
-    }
+    }).catch(() => { if (current) setLibraries(null); });
+    return () => { current = false; };
+  }, [first, second]);
 
-    // Find unique games in right library
-    const uniqueRight: GameEntry[] = [];
-    for (const rightKey of rightGameKeys) {
-      const matchFound = leftGameKeys.some(leftKey => gamesMatch(leftKey, rightKey));
-      if (!matchFound) {
-        uniqueRight.push(rightKey.originalGame);
-      }
-    }
-
-    const getStats = (games: GameEntry[]) => ({
-      total: games.length,
-      switch: games.filter(g => g.platform === 'Nintendo Switch').length,
-      switch2: games.filter(g => g.platform === 'Nintendo Switch 2').length,
-      physical: games.filter(g => g.format === 'Physical').length,
-      digital: games.filter(g => g.format === 'Digital').length,
-      completed: games.filter(g => g.completed).length,
-    });
-
-    return {
-      common: commonGames,
-      uniqueLeft,
-      uniqueRight,
-      leftStats: getStats(leftUser.games),
-      rightStats: getStats(rightUser.games),
-      commonStats: getStats(commonGames),
-    };
-  }, [leftUser, rightUser]);
-
-  const displayedGames = useMemo(() => {
-    if (!comparison) return [];
-    
-    let games: GameEntry[] = [];
-    switch (activeTab) {
-      case 'common':
-        games = comparison.common;
-        break;
-      case 'unique-left':
-        games = comparison.uniqueLeft;
-        break;
-      case 'unique-right':
-        games = comparison.uniqueRight;
-        break;
-      default:
-        return [];
-    }
-
-    if (searchQuery) {
-      games = games.filter(g => g.title.toLowerCase().includes(searchQuery.toLowerCase()));
-    }
-
-    return games.sort((a, b) => a.title.localeCompare(b.title));
-  }, [comparison, activeTab, searchQuery]);
-
-  if (isLoading) {
-    return (
-      <div className="compare-page">
-        <div className="loading-container">
-          <div className="loading-spinner" aria-label="Loading" />
-          <p>Loading libraries...</p>
-        </div>
-      </div>
-    );
-  }
-
-  if (error || !leftUser || !rightUser || !comparison) {
-    return (
-      <div className="compare-page">
-        <div className="error-state">
-          <div className="error-icon"><FontAwesomeIcon icon={faTriangleExclamation} /></div>
-          <h2>Comparison Not Available</h2>
-          <p>{error || 'Unable to compare libraries'}</p>
-          <button onClick={() => navigate('/')} className="btn-home">
-            Go Home
-          </button>
-        </div>
-      </div>
-    );
-  }
+  if (libraries === undefined) return <p role="status">Loading libraries…</p>;
+  if (!libraries || !comparison) return (
+    <div className="social-empty">
+      <h1>Comparison unavailable</h1>
+      <p role="alert">Both libraries must be shared. Check the links or try again later.</p>
+      <Link to="/" className="social-button">Go home</Link>
+    </div>
+  );
+  const [left, right] = libraries;
+  const groups = [
+    { id: 'common', label: 'In common', total: comparison.common.length },
+    { id: 'left', label: `Only ${left.displayName}`, total: comparison.left.length },
+    { id: 'right', label: `Only ${right.displayName}`, total: comparison.right.length },
+    { id: 'stats', label: 'Stats', total: <FontAwesomeIcon icon={faChartColumn} /> },
+  ] as const;
 
   return (
-    <div className="compare-page">
-      <header className="compare-header">
-        <h1><FontAwesomeIcon icon={faChartColumn} /> Library Comparison</h1>
-        <div className="compare-users">
-          <div className="user-card">
-            {leftUser.avatarUrl && (
-              <img src={leftUser.avatarUrl} alt={leftUser.displayName} className="user-avatar" />
-            )}
-            <div>
-              <h3>{leftUser.displayName}</h3>
-              <span>{leftUser.games.length} games</span>
-            </div>
-          </div>
-          <div className="vs-badge">VS</div>
-          <div className="user-card">
-            {rightUser.avatarUrl && (
-              <img src={rightUser.avatarUrl} alt={rightUser.displayName} className="user-avatar" />
-            )}
-            <div>
-              <h3>{rightUser.displayName}</h3>
-              <span>{rightUser.games.length} games</span>
-            </div>
-          </div>
+    <div className="social-page compare-page">
+      <header className="social-heading">
+        <div>
+          <span className="eyebrow">Side by side</span>
+          <h1>Compare libraries</h1>
         </div>
       </header>
-
-      <div className="compare-summary">
-        <button 
-          className={`summary-card common ${activeTab === 'common' ? 'active' : ''}`}
-          onClick={() => setActiveTab('common')}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveTab('common'); }}}
-          aria-label={`View ${comparison.common.length} games in common`}
-        >
-          <span className="summary-value">{comparison.common.length}</span>
-          <span className="summary-label">Games in Common</span>
-        </button>
-        <button 
-          className={`summary-card unique ${activeTab === 'unique-left' ? 'active' : ''}`}
-          onClick={() => setActiveTab('unique-left')}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveTab('unique-left'); }}}
-          aria-label={`View ${comparison.uniqueLeft.length} games only owned by ${leftUser.displayName}`}
-        >
-          <span className="summary-value">{comparison.uniqueLeft.length}</span>
-          <span className="summary-label">Only {leftUser.displayName}</span>
-        </button>
-        <button 
-          className={`summary-card unique ${activeTab === 'unique-right' ? 'active' : ''}`}
-          onClick={() => setActiveTab('unique-right')}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveTab('unique-right'); }}}
-          aria-label={`View ${comparison.uniqueRight.length} games only owned by ${rightUser.displayName}`}
-        >
-          <span className="summary-value">{comparison.uniqueRight.length}</span>
-          <span className="summary-label">Only {rightUser.displayName}</span>
-        </button>
-        <button 
-          className={`summary-card stats ${activeTab === 'stats' ? 'active' : ''}`}
-          onClick={() => setActiveTab('stats')}
-          onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setActiveTab('stats'); }}}
-          aria-label="View detailed statistics comparison"
-        >
-          <span className="summary-value"><FontAwesomeIcon icon={faChartLine} /></span>
-          <span className="summary-label">Stats</span>
-        </button>
-      </div>
-
-      {activeTab === 'stats' ? (
-        <div className="stats-comparison">
-          <table className="stats-table">
-            <thead>
-              <tr>
-                <th>Metric</th>
-                <th>{leftUser.displayName}</th>
-                <th>{rightUser.displayName}</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr>
-                <td>Total Games</td>
-                <td className={comparison.leftStats.total >= comparison.rightStats.total ? 'winner' : ''}>
-                  {comparison.leftStats.total}
-                </td>
-                <td className={comparison.rightStats.total >= comparison.leftStats.total ? 'winner' : ''}>
-                  {comparison.rightStats.total}
-                </td>
-              </tr>
-              <tr>
-                <td>Switch Games</td>
-                <td className={comparison.leftStats.switch >= comparison.rightStats.switch ? 'winner' : ''}>
-                  {comparison.leftStats.switch}
-                </td>
-                <td className={comparison.rightStats.switch >= comparison.leftStats.switch ? 'winner' : ''}>
-                  {comparison.rightStats.switch}
-                </td>
-              </tr>
-              <tr>
-                <td>Switch 2 Games</td>
-                <td className={comparison.leftStats.switch2 >= comparison.rightStats.switch2 ? 'winner' : ''}>
-                  {comparison.leftStats.switch2}
-                </td>
-                <td className={comparison.rightStats.switch2 >= comparison.leftStats.switch2 ? 'winner' : ''}>
-                  {comparison.rightStats.switch2}
-                </td>
-              </tr>
-              <tr>
-                <td>Physical Copies</td>
-                <td className={comparison.leftStats.physical >= comparison.rightStats.physical ? 'winner' : ''}>
-                  {comparison.leftStats.physical}
-                </td>
-                <td className={comparison.rightStats.physical >= comparison.leftStats.physical ? 'winner' : ''}>
-                  {comparison.rightStats.physical}
-                </td>
-              </tr>
-              <tr>
-                <td>Digital Copies</td>
-                <td className={comparison.leftStats.digital >= comparison.rightStats.digital ? 'winner' : ''}>
-                  {comparison.leftStats.digital}
-                </td>
-                <td className={comparison.rightStats.digital >= comparison.leftStats.digital ? 'winner' : ''}>
-                  {comparison.rightStats.digital}
-                </td>
-              </tr>
-              <tr>
-                <td>Completed</td>
-                <td className={comparison.leftStats.completed >= comparison.rightStats.completed ? 'winner' : ''}>
-                  {comparison.leftStats.completed}
-                </td>
-                <td className={comparison.rightStats.completed >= comparison.leftStats.completed ? 'winner' : ''}>
-                  {comparison.rightStats.completed}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      ) : (
-        <>
-          <div className="compare-toolbar">
-            <input
-              type="search"
-              placeholder="Search games..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              className="search-input"
-            />
-            <span className="results-count">
-              {displayedGames.length} game{displayedGames.length !== 1 ? 's' : ''}
-            </span>
-          </div>
-
-          {displayedGames.length === 0 ? (
-            <div className="empty-state">
-              <div className="empty-icon"><FontAwesomeIcon icon={faGamepad} /></div>
-              <h2>No games found</h2>
-              <p>{searchQuery ? 'Try a different search term' : 'No games in this category'}</p>
+      <div className="compare-players">
+        {libraries.map(({ displayName, shareId, avatarUrl, games }, index) => (
+          <Link className="compare-player" key={index} to={`/shared/${shareId}`} aria-label={`View ${displayName}’s library, ${games.length} games`}>
+            <SocialAvatar name={displayName} src={avatarUrl} />
+            <div>
+              <strong>{displayName} <FontAwesomeIcon icon={faArrowUpRightFromSquare} /></strong>
+              <span>{games.length} {games.length === 1 ? 'game' : 'games'}</span>
             </div>
-          ) : (
-            <div className="compare-games-grid">
-              {displayedGames.map(game => (
-                <article 
-                  key={game.id} 
-                  className="compare-game-card"
-                  onClick={() => game.thegamesdbId && setViewingGameId(game.thegamesdbId)}
-                  style={{ cursor: game.thegamesdbId ? 'pointer' : 'default' }}
-                >
-                  <div className="compare-game-cover">
-                    {game.coverUrl ? (
-                      <img src={game.coverUrl} alt={game.title} />
-                    ) : (
-                      <div className="cover-placeholder"><FontAwesomeIcon icon={faGamepad} /></div>
-                    )}
-                    {game.isFavorite && (
-                      <span className="badge-favorite" role="img" aria-label="Favorite">
-                        <FontAwesomeIcon icon={faStar} />
-                      </span>
-                    )}
-                    {game.completed && (
-                      <span className="badge-beaten" role="img" aria-label="Beaten">
-                        <FontAwesomeIcon icon={faTrophy} />
-                      </span>
-                    )}
-                    {game.status && game.status !== 'Owned' && (
-                      <span className={`badge-status ${game.status.toLowerCase()}`} role="img" aria-label={game.status}>
-                        {game.status === 'Wishlist' && <FontAwesomeIcon icon={faHeart} />}
-                        {game.status === 'Borrowed' && <FontAwesomeIcon icon={faHandHoldingHand} />}
-                        {game.status === 'Lent' && <FontAwesomeIcon icon={faHandshake} />}
-                        {game.status === 'Sold' && <FontAwesomeIcon icon={faDollarSign} />}
-                        <span>{game.status}</span>
-                      </span>
-                    )}
-                  </div>
-                  <div className="compare-game-info">
-                    <h3>{game.title}</h3>
-                    <div className="game-tags">
-                      <span className={`platform-tag ${game.platform === 'Nintendo Switch' ? 'switch' : 'switch2'}`}>
-                        {game.platform === 'Nintendo Switch' ? 'Switch' : 'Switch 2'}
-                      </span>
-                      <span className={`format-tag ${game.format.toLowerCase()}`}>
-                        {game.format}
-                      </span>
-                    </div>
-                  </div>
-                </article>
+            <div className="compare-stack" aria-hidden="true">
+              {games.filter(game => game.coverUrl).slice(0, 3).map(game => (
+                <img key={game.id} src={game.coverUrl} alt="" onError={event => { event.currentTarget.hidden = true; }} />
               ))}
             </div>
-          )}
-        </>
-      )}
-
-      {/* Game Details Modal */}
-      {viewingGameId && (
-        <GameDetailsModal
-          gameId={viewingGameId}
-          onClose={() => setViewingGameId(null)}
-        />
+          </Link>
+        ))}
+      </div>
+      <div className="compare-groups" role="group" aria-label="Compare games">
+        {groups.map(({ id, label, total }) => (
+          <button key={id} aria-pressed={group === id} onClick={() => setGroup(id)}>
+            <strong>{total}</strong>
+            <span>{label}</span>
+          </button>
+        ))}
+      </div>
+      {group === 'stats' ? (
+        <ComparisonStats libraries={libraries} />
+      ) : (
+        <GameShelf entries={comparison[group]} owner={group === 'right' ? right.displayName : left.displayName}
+          otherOwner={group === 'common' ? right.displayName : undefined}
+          emptyMessage={group === 'common' ? 'No games in common yet' : 'No unique games in this library'} />
       )}
     </div>
+  );
+}
+
+const metrics: [string, (game: GameEntry) => boolean][] = [
+  ['Total games', () => true],
+  ['Switch', game => game.platform === 'Nintendo Switch'],
+  ['Switch 2', game => game.platform === 'Nintendo Switch 2'],
+  ['Physical', game => game.format === 'Physical'],
+  ['Digital', game => game.format === 'Digital'],
+  ['Completed', game => !!game.completed],
+  ['Favorites', game => !!game.isFavorite],
+  ['Owned', game => !game.status || game.status === 'Owned'],
+  ['Wishlist', game => game.status === 'Wishlist'],
+  ['Borrowed', game => game.status === 'Borrowed'],
+  ['Lent', game => game.status === 'Lent'],
+  ['Sold', game => game.status === 'Sold'],
+];
+
+function ComparisonStats({ libraries }: { libraries: Library[] }) {
+  return (
+    <table className="compare-stats">
+      <caption>Library totals by platform, format and status</caption>
+      <thead>
+        <tr>
+          <th scope="col">Category</th>
+          {libraries.map(library => <th scope="col" key={library.displayName}>{library.displayName}</th>)}
+        </tr>
+      </thead>
+      <tbody>
+        {metrics.map(([label, match]) => {
+          const values = libraries.map(({ games }) => games.filter(match).length);
+          const high = Math.max(...values);
+          return (
+            <tr key={label}>
+              <th scope="row">{label}</th>
+              {values.map((value, index) => (
+                <td key={index}>
+                  {value === high ? <strong>{value}</strong> : value}
+                  <span aria-hidden="true" style={{ width: `${high ? (value / high) * 100 : 0}%` }} />
+                </td>
+              ))}
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
   );
 }

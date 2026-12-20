@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { updateFriendNickname } from '../services/database';
 import { useAuth } from '../hooks/useAuth';
+import { ModalOverlay } from './ModalOverlay';
 import './AddGameModal.css';
 
 interface EditNicknameModalProps {
@@ -16,19 +17,15 @@ export function EditNicknameModal({ friendId, currentNickname, onClose, onUpdate
   const [isUpdating, setIsUpdating] = useState(false);
   const [error, setError] = useState('');
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    
-    if (!user) return;
+    const form = e.currentTarget;
+    if (!user || !navigator.onLine || isUpdating) return;
 
     const trimmedNickname = nickname.trim();
-    if (!trimmedNickname) {
-      setError('Nickname cannot be empty.');
-      return;
-    }
-
-    if (trimmedNickname.length > 50) {
-      setError('Nickname must be 50 characters or less.');
+    if (!trimmedNickname || trimmedNickname.length > 50) {
+      setError('Enter a nickname between 1 and 50 characters.');
+      form.querySelector('input')?.focus();
       return;
     }
 
@@ -37,27 +34,24 @@ export function EditNicknameModal({ friendId, currentNickname, onClose, onUpdate
 
     try {
       const success = await updateFriendNickname(user.id, friendId, trimmedNickname);
+      if (!navigator.onLine || !form.isConnected) return;
       
       if (success) {
         await onUpdate();
-        onClose();
+        if (navigator.onLine && form.isConnected) onClose();
       } else {
         setError('Failed to update nickname. Please try again.');
       }
-    } catch (err) {
+    } catch {
       setError('Failed to update nickname. Please try again.');
-      console.error('Error updating nickname:', err);
     } finally {
       setIsUpdating(false);
     }
   };
 
-  const characterCount = nickname.length;
-  const isOverLimit = characterCount > 50;
-
   return (
-    <div className="modal-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-labelledby="edit-nickname-modal-title">
-      <div className="modal add-game-modal" onClick={e => e.stopPropagation()}>
+    <ModalOverlay onClose={onClose} aria-labelledby="edit-nickname-modal-title">
+      <div className="modal social-dialog">
         <header className="modal-header">
           <h2 id="edit-nickname-modal-title">Edit Nickname</h2>
           <button onClick={onClose} className="modal-close" aria-label="Close" disabled={isUpdating}>
@@ -67,38 +61,25 @@ export function EditNicknameModal({ friendId, currentNickname, onClose, onUpdate
         <form onSubmit={handleSubmit} className="modal-form">
           <div className="form-group">
             <label htmlFor="nickname">
-              Nickname * ({characterCount}/50)
+              Nickname * ({nickname.length}/50)
             </label>
             <input
               id="nickname"
               type="text"
               value={nickname}
-              onChange={(e) => setNickname(e.target.value)}
+              onChange={(e) => { setNickname(e.target.value); setError(''); }}
               placeholder="Enter a nickname"
               required
+              aria-required="true"
+              aria-invalid={!!error}
+              aria-describedby={error ? 'nickname-error' : undefined}
               maxLength={50}
               autoFocus
               disabled={isUpdating}
-              style={isOverLimit ? { borderColor: 'var(--error-color, red)' } : undefined}
             />
-            {isOverLimit && (
-              <p style={{ color: 'var(--error-color, red)', fontSize: '0.875rem', margin: '0.25rem 0 0' }}>
-                Nickname is too long
-              </p>
-            )}
           </div>
 
-          {error && (
-            <div style={{ 
-              padding: '0.75rem', 
-              backgroundColor: 'rgba(220, 38, 38, 0.1)', 
-              color: 'var(--error-color, red)',
-              borderRadius: '0.5rem',
-              fontSize: '0.875rem',
-            }}>
-              {error}
-            </div>
-          )}
+          {error && <p id="nickname-error" role="alert">{error}</p>}
 
           <div className="modal-actions">
             <button type="button" onClick={onClose} className="btn-cancel" disabled={isUpdating}>
@@ -107,13 +88,13 @@ export function EditNicknameModal({ friendId, currentNickname, onClose, onUpdate
             <button
               type="submit"
               className="btn-submit"
-              disabled={isUpdating || !nickname.trim() || isOverLimit || nickname.trim() === currentNickname}
+              disabled={isUpdating || nickname.trim() === currentNickname}
             >
               {isUpdating ? 'Saving...' : 'Save'}
             </button>
           </div>
         </form>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

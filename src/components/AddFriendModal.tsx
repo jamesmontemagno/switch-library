@@ -1,7 +1,9 @@
-import { useState } from 'react';
-import { getSharedUserProfile, isFollowing, followUser } from '../services/database';
+import { useEffect, useState } from 'react';
+import { followUser, getSharedUserProfile, isFollowing } from '../services/database';
 import { useAuth } from '../hooks/useAuth';
-import { logger } from '../services/logger';
+import { useToast } from '../contexts/ToastContext';
+import { ModalOverlay } from './ModalOverlay';
+import { SocialAvatar } from './ShareLibraryModal';
 import './AddGameModal.css';
 
 interface AddFriendModalProps {
@@ -13,244 +15,117 @@ interface AddFriendModalProps {
 
 export function AddFriendModal({ onClose, onAdd, prefilledShareId, prefilledNickname }: AddFriendModalProps) {
   const { user } = useAuth();
-  const [shareInput, setShareInput] = useState(prefilledShareId || '');
+  const toast = useToast();
+  const [input, setInput] = useState(prefilledShareId || '');
+  const [shareId, setShareId] = useState(prefilledShareId);
   const [nickname, setNickname] = useState(prefilledNickname || '');
-  const [extractedShareId, setExtractedShareId] = useState(prefilledShareId || '');
-  const [isLoading, setIsLoading] = useState(false);
-  const [isFetching, setIsFetching] = useState(false);
+  const [profile, setProfile] = useState<{ displayName: string; avatarUrl: string } | null>(null);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
-  const [profileData, setProfileData] = useState<{ displayName: string; avatarUrl: string } | null>(null);
+  const checking = !!shareId && !profile;
 
-  // Extract UUID from share URL or direct ID
-  const extractShareId = (input: string): string | null => {
-    const trimmed = input.trim();
-    
-    // Try to match UUID pattern
-    const uuidMatch = trimmed.match(/([a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})/i);
-    
-    if (uuidMatch) {
-      return uuidMatch[1];
-    }
-    
-    return null;
-  };
-
-  // Fetch profile when user finishes typing or clicks fetch
-  const handleFetchProfile = async () => {
-    if (!user) return;
-    
-    setError('');
-    setProfileData(null);
-    
-    const shareId = extractShareId(shareInput);
-    
-    if (!shareId) {
-      setError('Invalid share URL or ID. Please provide a valid share link.');
-      return;
-    }
-
-    setExtractedShareId(shareId);
-    setIsFetching(true);
-
-    try {
-      // Check if already following
-      const alreadyFollowing = await isFollowing(user.id, shareId);
-      if (alreadyFollowing) {
-        setError('You are already following this user.');
-        setIsFetching(false);
-        return;
-      }
-
-      // Fetch the profile
-      const profile = await getSharedUserProfile(shareId);
-      
-      if (!profile) {
-        setError('Profile not found or sharing is disabled for this user.');
-        setIsFetching(false);
-        return;
-      }
-
-      setProfileData(profile);
-      
-      // Auto-fill nickname if not already set
-      if (!nickname) {
-        setNickname(profile.displayName);
-      }
-    } catch (err) {
-      setError('Failed to fetch profile. Please try again.');
-      console.error('Error fetching profile:', err);
-    } finally {
-      setIsFetching(false);
-    }
-  };
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    
-    if (!user) return;
-    
-    if (!extractedShareId || !profileData) {
-      setError('Please fetch a valid profile first.');
-      return;
-    }
-
-    const trimmedNickname = nickname.trim();
-    if (!trimmedNickname) {
-      setError('Nickname is required.');
-      return;
-    }
-
-    if (trimmedNickname.length > 50) {
-      setError('Nickname must be 50 characters or less.');
-      return;
-    }
-
-    setIsLoading(true);
-    setError('');
-
-    try {
-      logger.info('Following user', {
-        userId: user.id,
-        shareId: extractedShareId,
-        nickname: trimmedNickname,
+  useEffect(() => {
+    if (!user || !shareId || !navigator.onLine) return;
+    let current = true;
+    Promise.all([isFollowing(user.id, shareId), getSharedUserProfile(shareId)])
+      .then(([following, shared]) => {
+        if (!current || !navigator.onLine) return;
+        if (following || !shared) {
+          setShareId(undefined);
+          setError(following ? 'You already follow this user.' : 'Library unavailable. Check the link or ask your friend to enable sharing.');
+          return;
+        }
+        setProfile(shared);
+        setNickname((shared.displayName || 'Anonymous').slice(0, 50));
+      })
+      .catch(() => {
+        if (!current || !navigator.onLine) return;
+        setShareId(undefined);
+        setError('Unable to check this library. Please try again.');
       });
-      
-      const result = await followUser(user.id, extractedShareId, trimmedNickname);
-      
-      if (result) {
-        logger.info('Successfully followed user', { followId: result.id, nickname: result.nickname });
-        await onAdd();
-        onClose();
-      } else {
-        logger.error('followUser returned null', undefined, { userId: user.id, shareId: extractedShareId });
-        setError('Failed to follow user. Please try again.');
-      }
-    } catch (err) {
-      logger.error('Error following user', err, { userId: user.id, shareId: extractedShareId });
-      // Check if error message mentions sharing requirement
-      const errorMessage = err instanceof Error ? err.message : 'Failed to follow user. Please try again.';
-      setError(errorMessage);
-      console.error('Error following user:', err);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+    return () => { current = false; };
+  }, [shareId, user]);
 
-  const characterCount = nickname.length;
-  const isOverLimit = characterCount > 50;
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!user || checking || saving || !navigator.onLine) return;
+    const form = event.currentTarget;
+    setError('');
+    if (!profile || !shareId) {
+      const id = input.match(/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}/i)?.[0];
+      if (!id) {
+        setError('Paste a full library link or share ID.');
+        form.querySelector('input')?.focus();
+        return;
+      }
+      setShareId(id);
+      return;
+    }
+    setSaving(true);
+    try {
+      const result = await followUser(user.id, shareId, nickname.trim());
+      if (!navigator.onLine || !form.isConnected) return;
+      if (!result) {
+        setError('Unable to follow this user. Check the link and try again.');
+        return;
+      }
+      toast.success(`Now following ${result.nickname}`);
+      await onAdd();
+      if (navigator.onLine && form.isConnected) onClose();
+    } catch (error) {
+      if (navigator.onLine && form.isConnected) {
+        setError(error instanceof Error ? error.message : 'Unable to follow this user. Please try again.');
+      }
+    } finally {
+      if (navigator.onLine && form.isConnected) setSaving(false);
+    }
+  }
 
   return (
-    <div className="modal-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-labelledby="add-friend-modal-title">
-      <div className="modal add-game-modal" onClick={e => e.stopPropagation()}>
+    <ModalOverlay onClose={onClose} aria-labelledby="add-friend-modal-title">
+      <div className="modal social-dialog">
         <header className="modal-header">
-          <h2 id="add-friend-modal-title">Follow User</h2>
-          <button onClick={onClose} className="modal-close" aria-label="Close">
-            ✕
-          </button>
+          <h2 id="add-friend-modal-title">Follow user</h2>
+          <button onClick={onClose} className="modal-close" aria-label="Close">×</button>
         </header>
-        <form onSubmit={handleSubmit} className="modal-form">
+        <form onSubmit={submit} className="modal-form">
           <div className="form-group">
             <label htmlFor="share-input">Share URL or ID *</label>
-            <input
-              id="share-input"
-              type="text"
-              value={shareInput}
-              onChange={(e) => setShareInput(e.target.value)}
-              onBlur={handleFetchProfile}
-              placeholder="https://...shared/abc-123 or abc-123"
-              required
-              autoFocus={!prefilledShareId}
-              disabled={isFetching || isLoading}
-            />
-            <button
-              type="button"
-              onClick={handleFetchProfile}
-              disabled={!shareInput.trim() || isFetching || isLoading}
-              className="btn-submit"
-              style={{ 
-                marginTop: '0.5rem',
-                width: '100%',
-                padding: '0.75rem',
-                fontSize: '0.9375rem',
-                fontWeight: '600'
-              }}
-            >
-              {isFetching ? 'Validating...' : 'Validate Profile'}
-            </button>
+            <input id="share-input" type="text" value={input} required aria-required="true"
+              autoFocus={!prefilledShareId} disabled={saving} placeholder="Paste a library link"
+              aria-invalid={!!error && !profile} aria-describedby={error ? 'follow-error' : undefined}
+              onChange={event => {
+                setInput(event.target.value);
+                setShareId(undefined);
+                setProfile(null);
+                setError('');
+              }} />
           </div>
-
-          {profileData && (
-            <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
-              <img
-                src={profileData.avatarUrl || '/android-chrome-192x192.png'}
-                alt={profileData.displayName}
-                style={{
-                  width: '64px',
-                  height: '64px',
-                  borderRadius: '50%',
-                  objectFit: 'cover',
-                }}
-                onError={(e) => {
-                  const target = e.target as HTMLImageElement;
-                  target.src = '/android-chrome-192x192.png';
-                }}
-              />
-              <div>
-                <strong>{profileData.displayName}</strong>
+          {checking && <p role="status">Checking library…</p>}
+          {profile && (
+            <>
+              <div className="social-dialog-row" role="status">
+                <SocialAvatar name={profile.displayName || 'Anonymous'} src={profile.avatarUrl} />
+                <strong>{profile.displayName || 'Anonymous'}</strong>
               </div>
-            </div>
+              <div className="form-group">
+                <label htmlFor="nickname">Nickname * ({nickname.length}/50)</label>
+                <input id="nickname" value={nickname} onChange={event => setNickname(event.target.value)}
+                  required aria-required="true" maxLength={50} pattern=".*\S.*" title="Enter a nickname, not just spaces"
+                  autoFocus disabled={saving} aria-describedby="nickname-help" />
+                <small id="nickname-help">The name you’ll see in your Following list.</small>
+              </div>
+            </>
           )}
-
-          {profileData && (
-            <div className="form-group">
-              <label htmlFor="nickname">
-                Nickname * ({characterCount}/50)
-              </label>
-              <input
-                id="nickname"
-                type="text"
-                value={nickname}
-                onChange={(e) => setNickname(e.target.value)}
-                placeholder="Enter a nickname"
-                required
-                maxLength={50}
-                disabled={isLoading}
-                style={isOverLimit ? { borderColor: 'var(--error-color, red)' } : undefined}
-              />
-              {isOverLimit && (
-                <p style={{ color: 'var(--error-color, red)', fontSize: '0.875rem', margin: '0.25rem 0 0' }}>
-                  Nickname is too long
-                </p>
-              )}
-            </div>
-          )}
-
-          {error && (
-            <div style={{ 
-              padding: '0.75rem', 
-              backgroundColor: 'rgba(220, 38, 38, 0.1)', 
-              color: 'var(--error-color, red)',
-              borderRadius: '0.5rem',
-              fontSize: '0.875rem',
-            }}>
-              {error}
-            </div>
-          )}
-
+          {error && <p role="alert" id="follow-error">{error}</p>}
           <div className="modal-actions">
-            <button type="button" onClick={onClose} className="btn-cancel" disabled={isLoading}>
-              Cancel
-            </button>
-            <button
-              type="submit"
-              className="btn-submit"
-              disabled={isLoading || !profileData || !nickname.trim() || isOverLimit}
-            >
-              {isLoading ? 'Following...' : 'Follow'}
+            <button className="btn-cancel" type="button" onClick={onClose}>Cancel</button>
+            <button className="btn-submit" disabled={checking || saving}>
+              {saving ? 'Following…' : profile ? 'Follow' : 'Check link'}
             </button>
           </div>
         </form>
       </div>
-    </div>
+    </ModalOverlay>
   );
 }

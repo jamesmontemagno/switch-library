@@ -1,25 +1,25 @@
 import { Outlet } from 'react-router-dom';
 import { Header } from './Header';
-import { BottomNavigation } from './BottomNavigation';
 import { UpdateAvailableBanner } from './UpdateAvailableBanner';
 import { NetworkStatus } from './NetworkStatus';
 import { useAuth } from '../hooks/useAuth';
 import './Layout.css';
 
 export function Layout() {
-  const { isAuthenticated } = useAuth();
+  const { user } = useAuth();
 
   return (
     <div className="layout">
-      <Header />
+      <a className="skip-main" href="#main">Skip to main content</a>
+      <Header key={user?.id} />
       <NetworkStatus />
-      <main className="main">
-        <Outlet />
+      <main className="main" id="main" tabIndex={-1}>
+        <Outlet key={user?.id} />
       </main>
       <footer className="footer">
         <div className="footer-content">
           <p>
-            &copy; {new Date().getFullYear()} My Switch Library. Built with ❤️ for Nintendo fans.
+            &copy; {new Date().getFullYear()} My Switch Library
           </p>
           <p className="footer-links">
             <a href="https://www.refractored.com/terms" target="_blank" rel="noopener noreferrer">Terms</a>
@@ -40,7 +40,6 @@ export function Layout() {
         </div>
       </footer>
       <UpdateAvailableBanner />
-      {isAuthenticated && <BottomNavigation />}
     </div>
   );
 }
