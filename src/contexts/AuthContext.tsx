@@ -225,7 +225,7 @@ export function AuthProvider({ children }: AuthProviderProps) {
 
   const resetPassword = async (email: string) => {
     if (useSupabase) {
-      const redirectTo = new URL('/auth?reset=true', window.location.origin).href;
+      const redirectTo = new URL(`${import.meta.env.BASE_URL}auth?reset=true`, window.location.origin).href;
       const { error } = await supabase.auth.resetPasswordForEmail(email, { redirectTo });
       if (error) {
         console.error('Password reset error:', error);

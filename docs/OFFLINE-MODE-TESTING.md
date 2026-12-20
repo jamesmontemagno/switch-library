@@ -10,8 +10,9 @@ This document provides a comprehensive testing guide for the offline mode functi
 - **Library Page**: View all games in your collection (loaded from cache)
 - **Game Details**: Open saved collection details from the library; online metadata and recommendations are unavailable
 - **Friends Page**: View following and followers lists (loaded from cache)
-- **Navigation**: Navigate between Library and Friends pages
-- **Theme Switching**: Light/dark mode toggle continues to work
+- **Store mode**: Search every saved copy by title regardless of library filters
+- **Navigation**: Library, Look up, Friends and Settings remain available
+- **Theme Switching**: Light, Dark, System, NES and Famicom remain available
 
 ### ❌ Actions Disabled Offline
 - **Search**: Cannot search for new games
@@ -36,26 +37,20 @@ This document provides a comprehensive testing guide for the offline mode functi
 5. Observe the offline banner appears at the top
 
 **Expected Results:**
-- Orange warning banner displays: "You're offline. Your library and friends list are cached and viewable, but adding, editing, or deleting is disabled."
+- A banner below the header says “Offline · Saved data is read-only and may be out of date.”
 
 #### 2. Test Library Page Offline
 
 **Steps:**
-1. Go online and navigate to Library page
-2. Load some games (cache will be populated)
-3. Enable offline mode in DevTools
-4. Refresh the page
-5. Try clicking on:
-   - "Add Games" button
-   - Edit button on a game card
-   - Delete button on a game card
-   - Share button
-   - A game card to view details
+1. Run `npm run build` and `npm run preview`. Open the preview online, sign in to a test account and visit Library and Friends. Wait for the service worker to activate.
+2. Choose **Filters → Format → Digital**. Note a physical title that disappears.
+3. Close the app, disconnect the device and open the app's start URL in a new window using the same browser profile.
+4. Type part of the physical title, open a result, then go back and choose **Exit**.
+5. Open a saved detail URL directly, then try an ID not in this collection.
 
 **Expected Results:**
-- Cached games display correctly
-- All buttons show disabled state with tooltips
-- Clicking buttons shows alert: "You are offline. [Action] is not available in offline mode."
+- With a restored session, Store mode opens and searches all saved games. Check console, format and status for each match. Exiting restores the Digital filter.
+- Add, manage and share controls are unavailable. Missing cover art does not prevent lookup.
 - Clicking a game opens its saved collection details, with a stale-data notice and editing disabled.
 - A game that is not in the saved collection shows an offline unavailable message.
 
@@ -76,8 +71,8 @@ This document provides a comprehensive testing guide for the offline mode functi
 
 **Expected Results:**
 - Cached friends/followers display correctly
-- All action buttons show disabled state
-- Clicking buttons shows appropriate offline alerts
+- Management, refresh, sharing, comparison and public profile actions are unavailable.
+- If a list was never saved, the page says to reconnect rather than displaying a zero count.
 
 #### 4. Test Search Page Offline
 
@@ -87,22 +82,24 @@ This document provides a comprehensive testing guide for the offline mode functi
 3. Try to search for a game
 
 **Expected Results:**
-- Prominent warning banner displays at top of search page
-- Search input is disabled
-- Mode toggle (Search/Trending) shows offline alert when clicked
-- All search functionality is unavailable
+- Catalog search is replaced by “This page needs a connection” and a link to saved games.
+- The calendar, shared library, comparison and admin routes also need a connection. Reconnecting reopens the requested page subject to its normal permissions.
 
 #### 5. Test Settings Page Offline
 
 **Steps:**
 1. Navigate to Settings page
 2. Enable offline mode in DevTools
-3. Try to click "Manage Sharing Settings"
+3. Check **Manage sharing** and change the theme.
 
 **Expected Results:**
-- "Manage Sharing Settings" button is disabled
-- Clicking shows: "You are offline. Sharing settings are not available in offline mode."
-- Theme switching still works (client-side only)
+- **Manage sharing** is disabled. The page explains that theme changes and sign-out are still available.
+
+#### 6. Test account isolation
+
+1. With account A's library and friends saved, sign out offline. Reopen the app and an old game URL. Neither should reveal account A's data.
+2. Reconnect and sign in to a different test account B. Check any open tabs and repeat the offline launch. Only B's games and friends should be available, or an explicit missing-data message if not saved.
+3. Reconnect and confirm that public links still work for enabled shares and respect the name and avatar settings.
 
 ### Automated Testing Checklist
 
@@ -123,11 +120,11 @@ This document provides a comprehensive testing guide for the offline mode functi
 - [ ] Network status banner disappears when back online
 
 #### UI State Management
-- [ ] All add/edit/delete buttons disabled when offline
-- [ ] Disabled buttons show appropriate tooltips
-- [ ] Alert messages are user-friendly and informative
+- [ ] Add/edit/delete actions unavailable when offline
+- [ ] Missing snapshots are distinguished from empty collections
+- [ ] Switching accounts and signing out clear the previous user's snapshots
 - [ ] Cached collection details open offline and editing remains disabled
-- [ ] Search functionality completely disabled offline
+- [ ] Catalog search blocked offline; Store mode searches saved games
 - [ ] Sharing settings disabled offline
 
 #### Data Integrity
@@ -193,10 +190,9 @@ This document provides a comprehensive testing guide for the offline mode functi
 1. **Queue Offline Actions**: Store user actions made offline and sync when back online
 2. **IndexedDB Migration**: Move from localStorage to IndexedDB for larger datasets
 3. **Cache TTL**: Add time-to-live for cached data
-4. **Partial Offline**: Allow read-only game details from cached data
-5. **Offline Indicators**: Add subtle indicators to UI elements (e.g., "Cached" badges)
-6. **Sync Status**: Show last sync time and manual sync button
-7. **Service Worker Integration**: Deeper integration with service worker for better offline experience
+4. **Offline Indicators**: Add subtle indicators to UI elements (e.g., "Cached" badges)
+5. **Sync Status**: Show last sync time and manual sync button
+6. **Service Worker Integration**: Deeper integration with service worker for better offline experience
 
 ## Troubleshooting
 
@@ -214,7 +210,7 @@ This document provides a comprehensive testing guide for the offline mode functi
 
 ### Cache Stale Data
 **Problem**: Old data showing in offline mode
-**Solution**: Clear browser storage and repopulate cache while online
+**Solution**: Reconnect and reopen Library and Friends to refresh the snapshots. Do not clear browser storage in demo mode: it contains the only copy of the games.
 
 ## Testing Coverage
 

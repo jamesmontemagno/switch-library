@@ -113,10 +113,11 @@ VitePWA({
 })
 ```
 
-### site.webmanifest
+### Generated manifest.webmanifest
 
 Enhanced with:
-- `id`: Unique PWA identifier (`/switch-library/`)
+- `id`: Keep `/switch-library/` stable so updates target the existing installation, even on a root domain.
+- `start_url`, `scope`, icons and shortcuts: Follow `VITE_BASE_PATH` (default `/`).
 - `categories`: App categories for stores
 - `shortcuts`: Quick actions (Add Game, Library, Search)
 - `orientation`: Any (portrait/landscape support)

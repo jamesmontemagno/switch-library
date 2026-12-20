@@ -32,14 +32,25 @@ function upsertGame(games: GameEntry[], game: GameEntry): GameEntry[] {
 
 // Supabase functions
 async function loadGamesFromSupabase(userId: string): Promise<GameEntry[]> {
-  const { data, error } = await supabase
-    .from('games')
-    .select('*')
-    .eq('user_id', userId)
-    .order('created_at', { ascending: false });
+  // Supabase caps rows per response. Never cache a partial shelf as a complete collection.
+  const games: GameEntry[] = [];
+  const pageSize = 1000;
+  let total: number;
+  do {
+    const { data, error, count } = await supabase
+      .from('games')
+      .select('*', { count: 'exact' })
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .order('id')
+      .range(games.length, games.length + pageSize - 1);
 
-  if (error || !Array.isArray(data)) throw error ?? new Error('Missing library response');
-  return data.map(mapSupabaseGameToEntry);
+    if (error || !Array.isArray(data)) throw error ?? new Error('Missing library response');
+    games.push(...data.map(mapSupabaseGameToEntry));
+    total = count ?? games.length;
+    if (!data.length && games.length < total) throw new Error('Incomplete library response');
+  } while (games.length < total);
+  return games;
 }
 
 async function saveGameToSupabase(game: GameEntry): Promise<GameEntry | null> {
@@ -1209,10 +1220,7 @@ export async function getTrendingGames(userId?: string): Promise<TrendingRespons
       .order('added_at', { ascending: false })
       .limit(1000);
 
-    if (allError) {
-      logger.error('Failed to fetch game additions', allError);
-      return getEmptyTrendingResponse();
-    }
+    if (allError) throw allError;
 
     // Aggregate the data
     const aggregateMap = new Map<number, { count: number; recentCount: number; lastAddedAt: string }>();
@@ -1305,7 +1313,7 @@ export async function getTrendingGames(userId?: string): Promise<TrendingRespons
     return response;
   } catch (error) {
     logger.error('Error getting trending games', error);
-    return getEmptyTrendingResponse();
+    throw error;
   }
 }
 

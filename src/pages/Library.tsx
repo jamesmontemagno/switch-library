@@ -65,6 +65,7 @@ function normalize(title: string) {
 
 export function Library() {
   const { user } = useAuth();
+  const userId = user?.id;
   const isOnline = useOnlineStatus();
   const navigate = useNavigate();
   const { key } = useLocation();
@@ -81,7 +82,7 @@ export function Library() {
   const [query, setQuery] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const [collection, setCollection] = useState<Collection | null>(() => {
-    const games = user && loadCachedLibraryData(user.id);
+    const games = userId && loadCachedLibraryData(userId);
     return games ? { games, source: 'cache' } : null;
   });
   const [retry, setRetry] = useState(0);
@@ -99,9 +100,9 @@ export function Library() {
   });
 
   useEffect(() => {
-    if (!user) return;
+    if (!userId) return;
     let active = true;
-    loadGamesWithStatus(user.id).then(result => {
+    loadGamesWithStatus(userId).then(result => {
       if (!active) return;
       setCollection(result);
       if (result.source !== 'fresh') {
@@ -110,8 +111,8 @@ export function Library() {
       }
     });
     function checkSharing() {
-      if (!isOnline || !user) return;
-      getShareProfile(user.id).then(profile => {
+      if (!isOnline || !userId) return;
+      getShareProfile(userId).then(profile => {
         if (active) setSuggestSharing(!profile?.enabled && localStorage.getItem('dismissedSharePrompt') !== 'true');
       }).catch(error => logger.error('Could not check sharing settings', error));
     }
@@ -121,7 +122,7 @@ export function Library() {
       active = false;
       window.removeEventListener('library-sharing-changed', checkSharing);
     };
-  }, [user, isOnline, retry]);
+  }, [userId, isOnline, retry]);
 
   const searchable = !!collection?.games.length;
   useEffect(() => {
@@ -237,29 +238,29 @@ export function Library() {
           </div>
           {!lookup && (
             <div className="collection-filters" id="shelf-filters" hidden={!filtersOpen}>
-              <label>Status
-                <select value={status} onChange={e => setStatus(e.target.value as typeof status)}>
+              <label htmlFor="library-status">Status
+                <select id="library-status" value={status} onChange={e => setStatus(e.target.value as typeof status)}>
                   <option value="all">All statuses</option>
                   {Object.keys(statusIcons).map(label => <option key={label}>{label}</option>)}
                 </select>
               </label>
-              <label>Platform
-                <select value={filterPlatform} onChange={e => change({ filterPlatform: e.target.value as typeof filterPlatform })}>
+              <label htmlFor="library-platform">Platform
+                <select id="library-platform" value={filterPlatform} onChange={e => change({ filterPlatform: e.target.value as typeof filterPlatform })}>
                   <option value="all">All platforms</option><option>Nintendo Switch</option><option>Nintendo Switch 2</option>
                 </select>
               </label>
-              <label>Format
-                <select value={filterFormat} onChange={e => change({ filterFormat: e.target.value as typeof filterFormat })}>
+              <label htmlFor="library-format">Format
+                <select id="library-format" value={filterFormat} onChange={e => change({ filterFormat: e.target.value as typeof filterFormat })}>
                   <option value="all">All formats</option><option>Physical</option><option>Digital</option>
                 </select>
               </label>
-              <label>Progress
-                <select value={filterCompleted} onChange={e => change({ filterCompleted: e.target.value as typeof filterCompleted })}>
+              <label htmlFor="library-progress">Progress
+                <select id="library-progress" value={filterCompleted} onChange={e => change({ filterCompleted: e.target.value as typeof filterCompleted })}>
                   <option value="all">All games</option><option value="completed">Completed</option><option value="not_completed">Unfinished</option>
                 </select>
               </label>
-              <label>Favorites
-                <select value={filterFavorite} onChange={e => change({ filterFavorite: e.target.value as typeof filterFavorite })}>
+              <label htmlFor="library-favorites">Favorites
+                <select id="library-favorites" value={filterFavorite} onChange={e => change({ filterFavorite: e.target.value as typeof filterFavorite })}>
                   <option value="all">All games</option><option value="favorites_only">Favorites only</option><option value="not_favorites">Not favorites</option>
                 </select>
               </label>
@@ -302,8 +303,8 @@ export function Library() {
         ))}
       </div>
 
-      {canWrite && sharing && user && (
-        <ShareLibraryModal userId={user.id} onClose={() => setSharing(false)} onSharingEnabled={() => setSuggestSharing(false)} />
+      {canWrite && sharing && userId && (
+        <ShareLibraryModal userId={userId} onClose={() => setSharing(false)} onSharingEnabled={() => setSuggestSharing(false)} />
       )}
       {canWrite && action && (action.mode === 'edit' ? (
         <EditGameModal game={action.game} onSave={edit} onClose={() => setAction(null)} />

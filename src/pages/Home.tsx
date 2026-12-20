@@ -115,7 +115,7 @@ export function Home() {
 
 function UpcomingReleases() {
   const { isAuthenticated } = useAuth();
-  const [games, setGames] = useState<BulkGameResult[] | null>(null);
+  const [games, setGames] = useState<BulkGameResult[] | 'error' | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [viewingGameId, setViewingGameId] = useState<number | null>(null);
 
@@ -123,7 +123,7 @@ function UpcomingReleases() {
     let active = true;
     getUpcomingGames(60, undefined, 1, 6)
       .then(result => { if (active) setGames(result.games); })
-      .catch(() => { if (active) setGames([]); });
+      .catch(() => { if (active) setGames('error'); });
     return () => { active = false; };
   }, [attempt]);
 
@@ -137,9 +137,9 @@ function UpcomingReleases() {
       </div>
       {!games ? (
         <p role="status">Loading upcoming games…</p>
-      ) : games.length === 0 ? (
+      ) : games === 'error' || games.length === 0 ? (
         <div className="home-release-empty">
-          <p role="status">No releases available for the next 60 days.</p>
+          <p role="status">{games === 'error' ? 'Could not load upcoming releases.' : 'No releases available for the next 60 days.'}</p>
           <Button variant="secondary" onClick={() => {
             setGames(null);
             setAttempt(previous => previous + 1);

@@ -496,8 +496,18 @@
 }
 
 @media (max-width: 370px) {
-  .collection-heading h1::before {
+  .collection-heading h1::before,
+  .collection-actions .btn-primary .btn-icon,
+  .collection-search:not(:only-child) svg {
     display: none;
+  }
+
+  .collection-search:not(:only-child) input {
+    padding-left: 0.75rem;
+  }
+
+  .collection-heading h1 {
+    font-size: 1.5rem;
   }
 
   .collection-heading {

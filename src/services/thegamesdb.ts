@@ -645,7 +645,7 @@ export async function getUpcomingGames(
     };
   } catch (error) {
     logger.error('Failed to get upcoming games', error);
-    return { games: [], totalCount: 0, page: 1, pageSize, totalPages: 0 };
+    throw error;
   }
 }
 
@@ -692,7 +692,7 @@ export async function getRecentGames(
     };
   } catch (error) {
     logger.error('Failed to get recent games', error);
-    return { games: [], totalCount: 0, page: 1, pageSize, totalPages: 0 };
+    throw error;
   }
 }
 
